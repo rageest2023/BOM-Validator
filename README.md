@@ -113,3 +113,7 @@ ruff check src tests
 ```
 
 The tests use a stand-in for Claude and cost nothing.
+
+## License
+
+[Apache License 2.0](LICENSE)
