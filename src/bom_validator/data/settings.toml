@@ -1,0 +1,21 @@
+# Default settings. Copy this file, edit the copy, and pass it with --config.
+
+# The word used for the customer requirements document in the form, the reports and the
+# agent name, for example "RFQ", "RFP" or "tender".
+requirements_term = "RFQ"
+
+# "total": quantities on component lines are for the whole order (most quote exports).
+# "per_system": quantities on component lines are for one system, so they are multiplied
+# by the quantity of the server, storage array or switch line above them.
+quantity_basis = "total"
+
+# Folder with your organization's accepted supply-chain sources. See sources/README.md.
+sources_dir = "sources"
+
+# Optional .pptx or .potx with your organization's approved template. Empty = neutral style.
+pptx_template = ""
+
+[claude]
+model = "claude-opus-5-6"
+effort = "medium"          # low | medium | high | xhigh | max
+max_tokens = 64000

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+{% block refresh %}{% endblock %}
+<title>Pre-sales BOM Validator</title>
+<style>
+body { font:16px/1.5 system-ui,"Segoe UI",Arial,sans-serif; color:#1c2733; background:#f4f6f8; margin:0; }
+main { max-width:760px; margin:32px auto 64px; padding:0 20px; }
+h1 { font-size:28px; margin:0 0 4px; } h2 { font-size:18px; margin:0 0 12px; }
+section { background:#fff; border:1px solid #d9dfe5; border-radius:6px; padding:20px; margin:20px 0; }
+label { display:block; font-weight:600; margin:14px 0 4px; } label.check { font-weight:400; display:flex; gap:10px; align-items:baseline; }
+.hint { color:#5b6876; font-size:14px; margin:4px 0; }
+input[type=text], textarea { width:100%; box-sizing:border-box; font:inherit; padding:8px 10px; border:1px solid #aeb8c2; border-radius:4px; }
+input[type=file] { font:inherit; max-width:100%; }
+button { font:inherit; font-weight:600; background:#0b6e75; color:#fff; border:0; border-radius:4px; padding:12px 24px; cursor:pointer; }
+:focus-visible { outline:3px solid #7fb9bd; outline-offset:2px; }
+.error { background:#fdecec; border-color:#d9a0a0; color:#7c1515; }
+summary { cursor:pointer; font-weight:600; margin-top:14px; } li { margin:6px 0; }
+</style>
+</head>
+<body><main>{% block body %}{% endblock %}</main></body>
+</html>

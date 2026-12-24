@@ -1,0 +1,13 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+.env
+# Customer data must never be committed
+/output/
+/sources/*
+!/sources/README.md
+!/sources/accepted-sources.example.csv

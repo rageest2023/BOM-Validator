@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Pre-sales BOM Validator</h1>
+<p class="hint">This app runs on your computer. It sends file contents to Claude only when the Claude option below is on.</p>
+{% if error %}<section class="error" role="alert">{{ error }}</section>{% endif %}
+<form method="post" action="/runs" enctype="multipart/form-data">
+<section>
+  <h2>Bills of materials</h2>
+  <label for="bom1">BOM File 1 (required)</label>
+  <input type="file" id="bom1" name="bom1" accept=".xlsx,.xlsm,.csv,.tsv" required>
+  <details><summary>Add BOM Files 2 to {{ boms }}</summary>
+  {% for n in range(2, boms + 1) %}<label for="bom{{ n }}">BOM File {{ n }}</label><input type="file" id="bom{{ n }}" name="bom{{ n }}" accept=".xlsx,.xlsm,.csv,.tsv">{% endfor %}
+  </details>
+  <label for="region">Deployment Country or Region (required)</label>
+  <input type="text" id="region" name="region" required placeholder="Germany">
+  <label for="context">Solution Context</label>
+  <textarea id="context" name="context" rows="3" placeholder="Customer vertical, use case or other context"></textarea>
+</section>
+<section>
+  <h2>{{ term }} comparison</h2>
+  <label class="check"><input type="checkbox" name="compare" value="yes" id="compare"> Compare BOM against {{ term }}</label>
+  <div data-needs="compare"><label for="requirements">{{ term }} File</label>
+  <input type="file" id="requirements" name="requirements" accept=".xlsx,.csv,.pdf,.docx">
+  <p class="hint">Any customer requirements document works, such as an RFQ, RFP or tender.</p></div>
+</section>
+<section>
+  <h2>Customer files</h2>
+  <label class="check"><input type="checkbox" name="visualize" value="yes" id="visualize"> Generate Infrastructure Visualization</label>
+  <div data-needs="visualize">
+  <label class="check"><input type="checkbox" name="present" value="yes"> Generate Customer Presentation (PowerPoint and PDF)</label>
+  {% for n in range(1, supporting + 1) %}<label for="supporting{{ n }}">Supporting Document {{ n }}</label><input type="file" id="supporting{{ n }}" name="supporting{{ n }}" accept=".pdf,.docx,.xlsx,.csv,.txt,.md">{% endfor %}
+  <p class="hint">Used only to add context to the visualization and the presentation.</p></div>
+</section>
+<section>
+  <h2>Claude</h2>
+  <label class="check"><input type="checkbox" name="claude" value="yes" id="claude" checked> Use Claude for this run</label>
+  <p class="hint">This sends the content of your files to the Claude API and uses your API account. Without it, fixed rules do the validation, and the {{ term }} comparison is a worksheet for you to complete.</p>
+  <div data-needs="claude"><label class="check"><input type="checkbox" name="allow_marked" value="yes"> I may send files marked confidential or restricted to Claude</label></div>
+</section>
+<button type="submit">Validate</button>
+</form>
+<script>
+for (const box of document.querySelectorAll("[data-needs]")) {
+  const on = document.getElementById(box.dataset.needs), update = () => { box.hidden = !on.checked; };
+  on.addEventListener("change", update); update();
+}
+</script>
+{% endblock %}

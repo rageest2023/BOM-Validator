@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "presales-bom-validator"
+version = "0.1.0"
+description = "Multi-agent bill-of-materials validator for data center pre-sales solution architects"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "anthropic>=2.25,<3",
+  "flask>=3.0",
+  "openpyxl>=3.1",
+  "pydantic>=2.7",
+  "pypdf>=5.0",
+  "python-docx>=1.1",
+  "python-pptx>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+bom-validator = "bom_validator.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bom_validator = ["prompts/*.md", "data/*.toml", "templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Infrastructure overview</title>
+<style>
+:root { --ink:#1c2733; --muted:#5b6876; --line:#d9dfe5; --page:#f4f6f8; --card:#fff; --accent:#0b6e75;
+  --server:#2f5d8a; --storage:#8a5a1f; --switch:#0b6e75; }
+* { box-sizing:border-box; }
+body { margin:0; font:15px/1.5 system-ui,"Segoe UI",Arial,sans-serif; color:var(--ink); background:var(--page); }
+header { background:var(--card); border-bottom:1px solid var(--line); padding:28px 0 0; }
+.wrap { max-width:1200px; margin:0 auto; padding:0 24px; }
+h1 { font-size:28px; line-height:1.2; margin:0 0 4px; }
+h2 { font-size:18px; margin:0 0 12px; }
+h3 { font-size:14px; margin:18px 0 6px; }
+p { margin:0 0 12px; max-width:75ch; }
+.muted { color:var(--muted); }
+.totals { display:flex; flex-wrap:wrap; gap:12px 36px; margin:16px 0 20px; padding:0; list-style:none; }
+.totals b { display:block; font-size:26px; line-height:1.1; }
+nav { display:flex; gap:4px; overflow-x:auto; }
+nav button { border:0; background:none; font:inherit; padding:10px 14px; cursor:pointer; color:var(--muted); border-bottom:3px solid transparent; }
+nav button[aria-selected=true] { color:var(--ink); border-color:var(--accent); font-weight:600; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline:3px solid #7fb9bd; outline-offset:1px; }
+main { padding:24px 0 48px; }
+.split { display:grid; grid-template-columns:minmax(0,1fr) 380px; gap:24px; align-items:start; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:20px; }
+.racks { display:flex; flex-wrap:wrap; gap:28px; }
+.rack h3 { margin:0 0 6px; text-align:center; }
+.frame { position:relative; width:230px; height:758px; border:1px solid #39434d; border-width:1px 10px; background:#e9edf0; }
+.unit { position:absolute; left:0; right:0; border:1px solid rgba(0,0,0,.35); color:#fff; font-size:11px; line-height:1.1; padding:0 6px; text-align:left;
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis; cursor:pointer; font-family:inherit; }
+.unit.server { background:var(--server); } .unit.storage { background:var(--storage); } .unit.switch { background:var(--switch); }
+.unit.on { box-shadow:0 0 0 3px #f2b632; z-index:2; }
+.dim .unit:not(.on) { opacity:.45; }
+.key { display:flex; gap:16px; margin:0 0 14px; font-size:13px; flex-wrap:wrap; }
+.key i { display:inline-block; width:12px; height:12px; margin-right:6px; vertical-align:-1px; }
+aside { position:sticky; top:16px; max-height:calc(100vh - 32px); overflow:auto; }
+aside ul { margin:0; padding:0; list-style:none; }
+aside li { padding:6px 0; border-top:1px solid var(--line); display:flex; justify-content:space-between; gap:12px; font-size:14px; }
+aside li span:last-child { white-space:nowrap; color:var(--muted); }
+.tools { display:flex; gap:12px; margin-bottom:14px; flex-wrap:wrap; }
+input, select { font:inherit; padding:8px 10px; border:1px solid #aeb8c2; border-radius:4px; background:#fff; color:inherit; }
+input { flex:1 1 260px; }
+.scroll { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; font-size:14px; }
+th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { font-size:13px; color:var(--muted); }
+td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+.device { width:100%; text-align:left; display:flex; justify-content:space-between; gap:16px; background:none; border:0; border-top:1px solid var(--line);
+  padding:12px 4px; font:inherit; color:inherit; cursor:pointer; }
+.device:hover { background:var(--page); }
+.highlights { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:20px; margin-bottom:24px; }
+.highlights h3 { margin:0 0 4px; font-size:15px; } .highlights p { margin:0; }
+[hidden] { display:none !important; }
+@media (max-width:900px) { .split { grid-template-columns:minmax(0,1fr); } aside { position:static; max-height:none; } }
+@media print { nav, .tools { display:none; } [role=tabpanel][hidden] { display:block !important; } }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1 id="title"></h1>
+  <p class="muted" id="subtitle"></p>
+  <p id="summary"></p>
+  <ul class="totals" id="totals"></ul>
+  <nav role="tablist" id="tabs"></nav>
+</div></header>
+<main class="wrap">
+  <section class="highlights" id="highlights"></section>
+  <section role="tabpanel" id="panel-racks" class="split">
+    <div class="card">
+      <h2>Rack view</h2>
+      <p class="muted">Select a device to see its configuration. Rack positions are illustrative. A device with no height in the bill of materials is drawn as 1U for a switch and 2U for a server or storage system.</p>
+      <div class="key"><span><i style="background:var(--server)"></i>Server</span><span><i style="background:var(--storage)"></i>Storage</span><span><i style="background:var(--switch)"></i>Switch</span></div>
+      <div class="racks" id="racks"></div>
+    </div>
+    <aside class="card" id="detail" aria-live="polite"></aside>
+  </section>
+  <section role="tabpanel" id="panel-devices" class="card" hidden><h2>Devices</h2><div id="devices"></div></section>
+  <section role="tabpanel" id="panel-network" class="card" hidden><h2>Connectivity</h2><div class="scroll" id="network"></div></section>
+  <section role="tabpanel" id="panel-inventory" class="card" hidden>
+    <h2>Bill of materials</h2>
+    <div class="tools">
+      <input id="search" type="search" placeholder="Search part number or description" aria-label="Search the bill of materials">
+      <select id="group" aria-label="Show one type"></select>
+      <select id="bom" aria-label="Show one bill of materials"></select>
+    </div>
+    <p class="muted" id="count" aria-live="polite"></p>
+    <div class="scroll"><table><thead><tr><th>Part number</th><th>Description</th><th>Type</th><th class="n">Quantity</th></tr></thead><tbody id="rows"></tbody></table></div>
+  </section>
+</main>
+<script type="application/json" id="twin-data">__TWIN_DATA__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("twin-data").textContent);
+const $ = id => document.getElementById(id);
+// Every value from the bill of materials is added as text, never as HTML.
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "onclick" ? node.addEventListener("click", v) : node.setAttribute(k, v);
+  node.append(...children.filter(c => c !== null && c !== ""));
+  return node;
+}
+const qty = n => n.toLocaleString("en-US");
+const byId = Object.fromEntries(data.devices.map(d => [d.id, d]));
+const bomName = i => data.boms.find(b => b.index === i).name;
+
+document.title = data.title;
+$("title").textContent = data.title;
+$("subtitle").textContent = data.subtitle;
+$("subtitle").hidden = !data.subtitle;
+$("summary").textContent = data.summary;
+for (const [label, n] of Object.entries(data.totals)) $("totals").append(el("li", {}, el("b", {}, qty(n)), label));
+for (const h of data.highlights) $("highlights").append(el("div", {}, el("h3", {}, h.heading), el("p", {}, h.text)));
+$("highlights").hidden = !data.highlights.length;
+
+const tabs = [["racks", "Rack view"], ["devices", "Devices"], ["network", "Connectivity"], ["inventory", "Bill of materials"]]
+  .filter(([id]) => (id !== "racks" && id !== "devices" || data.devices.length) && (id !== "network" || data.network.length));
+function show(tab) {
+  for (const id of ["racks", "devices", "network", "inventory"]) $("panel-" + id).hidden = id !== tab;
+  for (const b of $("tabs").children) b.setAttribute("aria-selected", b.dataset.tab === tab);
+}
+for (const [id, label] of tabs) $("tabs").append(el("button", { role: "tab", "data-tab": id, "aria-controls": "panel-" + id, onclick: () => show(id) }, label));
+
+const UNIT = 18;
+data.racks.forEach((rack, n) => {
+  const frame = el("div", { class: "frame" });
+  for (const p of rack) {
+    const d = byId[p.device];
+    const box = el("button", { class: "unit " + d.kind, "data-device": d.id, title: d.name, onclick: () => select(d.id) }, d.name);
+    box.style.bottom = (p.bottom - 1) * UNIT + "px";
+    box.style.height = p.units * UNIT + "px";
+    frame.append(box);
+  }
+  $("racks").append(el("div", { class: "rack" }, el("h3", {}, "Rack " + (n + 1)), frame));
+});
+function select(id) {
+  const d = byId[id], panel = $("detail");
+  document.querySelectorAll(".unit").forEach(u => u.classList.toggle("on", u.dataset.device === id));
+  $("racks").classList.add("dim");
+  panel.replaceChildren(el("h2", {}, d.name),
+    el("p", { class: "muted" }, (d.vendor ? d.vendor + ". " : "") + `Quantity ${qty(d.qty)}.` + (d.units ? ` Height ${d.units}U.` : "") + (data.boms.length > 1 ? ` From ${bomName(d.bom)}.` : "")));
+  if (d.role) panel.append(el("p", {}, "Role: " + d.role));
+  if (!d.parts.length) panel.append(el("p", {}, "No component lines are listed under this device."));
+  for (const g of [...new Set(d.parts.map(p => p.group))]) {
+    const list = el("ul");
+    for (const p of d.parts.filter(p => p.group === g)) {
+      const each = p.qty / d.qty;
+      list.append(el("li", {}, el("span", {}, p.description),
+        el("span", {}, qty(p.qty) + (d.qty > 1 && Number.isInteger(each) && each ? ` (${qty(each)} each)` : ""))));
+    }
+    panel.append(el("h3", {}, g), list);
+  }
+}
+for (const d of data.devices) $("devices").append(el("button", { class: "device", onclick: () => { show("racks"); select(d.id); $("detail").scrollIntoView({ block: "nearest" }); } },
+  el("span", {}, d.name, el("br"), el("span", { class: "muted" }, [d.vendor, d.role].filter(Boolean).join(". "))), el("b", {}, qty(d.qty))));
+
+if (data.network.length) $("network").append(el("table", {},
+  el("thead", {}, el("tr", {}, el("th", {}, "Speed"), el("th", { class: "n" }, "Adapter ports"), el("th", { class: "n" }, "Cables and transceivers"))),
+  el("tbody", {}, ...data.network.map(n => el("tr", {}, el("td", {}, n.speed), el("td", { class: "n" }, qty(n.ports)), el("td", { class: "n" }, qty(n.links)))))));
+
+const groups = [...new Set(data.inventory.map(i => i.group))].sort();
+$("group").append(el("option", { value: "" }, "All types"), ...groups.map(g => el("option", { value: g }, g)));
+$("bom").append(el("option", { value: "" }, "All files"), ...data.boms.map(b => el("option", { value: b.index }, b.name)));
+$("bom").hidden = data.boms.length < 2;
+function list() {
+  const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = data.inventory.filter(i => (!$("group").value || i.group === $("group").value) && (!$("bom").value || i.bom === +$("bom").value)
+    && words.every(w => (i.sku + " " + i.description).toLowerCase().includes(w)));
+  $("rows").replaceChildren(...rows.map(i => el("tr", {}, el("td", {}, i.sku), el("td", {}, i.description), el("td", {}, i.group), el("td", { class: "n" }, qty(i.qty)))));
+  $("count").textContent = `${rows.length} of ${data.inventory.length} lines`;
+}
+for (const id of ["search", "group", "bom"]) $(id).addEventListener("input", list);
+list();
+show(tabs[0][0]);
+if (data.devices.length) { select(data.devices[0].id); $("racks").classList.remove("dim"); }
+</script>
+</body>
+</html>

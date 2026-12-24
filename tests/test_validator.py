@@ -1,0 +1,452 @@
+import csv
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pptx import Presentation
+
+from bom_validator import checks
+from bom_validator.agents import (
+    bom_qa,
+    bom_visualizer,
+    line_reviewer,
+    rfq_bom_validator,
+    supply_chain_risk_advisor,
+)
+from bom_validator.classify import classify
+from bom_validator.config import Settings
+from bom_validator.llm import AgentError
+from bom_validator.models import Category, CustomerSafeInput, Document, Finding, Status
+from bom_validator.orchestrator import NoReadableBom, Request, Upload, run
+from bom_validator.readers import UnreadableFile, read_bom
+from bom_validator.web import create_app
+
+EXAMPLES = Path(__file__).parent.parent / "examples"
+COMPUTE, STORAGE, RFQ = (EXAMPLES / n for n in ("example-compute-bom.xlsx", "example-storage-bom.csv", "example-rfq.docx"))
+
+
+class FakeClaude:
+    """Stands in for llm.Claude. `answers` maps an agent name to a function of its input."""
+
+    def __init__(self, **answers):
+        self.answers, self.calls, self.usage = answers, [], {}
+
+    def ask(self, agent, instructions, data, schema):
+        self.calls.append((agent, data))
+        answer = self.answers.get(agent.replace(" ", "_"))
+        if answer is None:
+            raise AgentError(f"{agent}: not available")
+        return schema.model_validate(answer(data) if callable(answer) else answer)
+
+
+def make_bom(tmp_path, rows, name="bom.csv", basis="total"):
+    path = tmp_path / name
+    with path.open("w", newline="") as f:
+        csv.writer(f).writerows([["Part Number", "Description", "Qty"], *rows])
+    bom = read_bom(path, 1)
+    classify(bom, basis)
+    return bom
+
+
+def load(path, index=1):
+    bom = read_bom(path, index)
+    classify(bom)
+    return bom
+
+
+def statuses(results, category):
+    return {c.item: c.status for c in results if c.category.startswith(category)}
+
+
+# Reading files
+
+
+def test_reads_header_below_a_title_and_ignores_prices():
+    bom = read_bom(COMPUTE, 1)
+    assert len(bom.items) == 14
+    assert (bom.items[0].sku, bom.items[0].qty, bom.items[0].row) == ("EX-SRV-2U", 4, 4)
+
+
+def test_finds_columns_by_content_without_a_header(tmp_path):
+    path = tmp_path / "x.csv"
+    path.write_text("1,AB-100,Rack server 2U with two sockets,4\n2,AB-200,Dual Port 25GbE Network Adapter,8\n3,AB-300,Power Cord C13 to C14,8\n4,AB-400,Bezel for the server,4\n")
+    bom = read_bom(path, 1)
+    assert [i.qty for i in bom.items] == [4, 8, 8, 4]
+    assert bom.items[0].sku == "AB-100"
+
+
+@pytest.mark.parametrize("name,content", [("a.xlsx", b"not a workbook"), ("a.xls", b"x"), ("a.csv", b""), ("a.csv", b"\x00\x01\x02")])
+def test_unreadable_files_are_reported(tmp_path, name, content):
+    (tmp_path / name).write_bytes(content)
+    with pytest.raises(UnreadableFile):
+        read_bom(tmp_path / name, 1)
+
+
+# Classification
+
+
+@pytest.mark.parametrize("text,category", [
+    ("All-flash Storage Array 2U, dual controller", "storage"),
+    ("PowerEdge R760 Server", "server"),
+    ("PowerEdge R760 Motherboard with Broadcom LOM", "nic"),
+    ("PowerEdge R760 Shipping", "other"),
+    ("UCS C240 M7 Rack Server", "server"),
+    ("ProLiant DL380 Gen11", "server"),
+    ("ThinkSystem SR650 V3", "server"),
+    ("SYS-221H-TN24R", "server"),
+    ("iDRAC9 Enterprise", "bmc_license"),
+    ("ProDeploy Plus for servers", "deployment_service"),
+    ("Tech Care Essential 5 year", "support"),
+    ("No Bezel", "excluded"),
+    ("Cable Management Arm 2U", "cma"),
+    ("Power Cord C13 to C14 2m", "power_cord"),
+    ("100GbE QSFP28 to 4xSFP28 Breakout DAC Cable", "cable"),
+    ("Rack PDU 32A 0U", "pdu"),
+    ("CX LEVEL 1 24X7X4 UCS C240M7 Rack", "support"),
+    ("HPE 5Y TC Critical DL380 Gen11 HW SVC", "support"),
+    ("ThinkSystem SR650 V3 - 3yr Warranty", "server"),
+    ("AOC-S25G 2-port 25GbE SFP28 AIOM", "nic"),
+    ("25GBASE-CU SFP28 Cable 3 Meter", "cable"),
+])  # fmt: skip
+def test_categories(tmp_path, text, category):
+    assert make_bom(tmp_path, [["X1", text, 1]]).items[0].category == category
+
+
+VENDORS = {
+    # vendor: (server, license that qualifies, license that does not, top support)
+    "Dell": ("PowerEdge R760 Server", "iDRAC9 Enterprise", "iDRAC9 Express", "ProSupport Plus 5 Year"),
+    "HPE": ("HPE ProLiant DL380 Gen11", "HPE iLO Advanced license", "HPE iLO Standard", "HPE Tech Care Critical 5 Year"),
+    "Lenovo": ("ThinkSystem SR650 V3", "XCC2 Platinum", "XCC2 Standard", "Lenovo Premier Support Plus 5 Year"),
+    "Supermicro": ("Supermicro SYS-221H-TN24R", "SFT-OOB-LIC out-of-band license", None, "Supermicro Mission Critical onsite service 5 Year"),
+}
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_each_vendors_remote_management_license(tmp_path, vendor):
+    server, good, bad, top = VENDORS[vendor]
+    ok = make_bom(tmp_path, [["S", server, 2], ["L", good, 2], ["P", top, 2]])
+    results = statuses(checks.validate(ok), "6")
+    assert next(s for i, s in results.items() if i.startswith(vendor)) is Status.PASS
+    assert ok.of(Category.SUPPORT)[0].support_level == "premium"
+    none = make_bom(tmp_path, [["S", server, 2]])
+    assert next(s for i, s in statuses(checks.validate(none), "6").items() if i.startswith(vendor)) is Status.MISSING
+    if bad:
+        low = make_bom(tmp_path, [["S", server, 2], ["L", bad, 2]])
+        assert next(s for i, s in statuses(checks.validate(low), "6").items() if i.startswith(vendor)) is Status.FLAG
+
+
+def test_cisco_needs_no_separate_controller_license(tmp_path):
+    bom = make_bom(tmp_path, [["S", "Cisco UCS C240 M7 Rack Server", 1]])
+    assert statuses(checks.validate(bom), "6")["Cisco Cisco IMC license"] is Status.PASS
+
+
+# The seven checks
+
+
+def test_compute_example():
+    results = checks.validate(load(COMPUTE))
+    assert statuses(results, "1") == {"25GbE connectivity": Status.FLAG}
+    assert statuses(results, "2") == {"Power cords": Status.FLAG}
+    assert statuses(results, "3") == {"Deployment services": Status.MISSING}
+    assert statuses(results, "4") == {"SED advisory": Status.FLAG}
+    assert statuses(results, "5")["Rack rails"] is Status.PASS
+    support = next(c for c in results if c.item == "Support level")
+    assert support.status is Status.FLAG and "higher level than switch" in support.details
+
+
+def test_storage_example_is_recognized():
+    results = checks.validate(load(STORAGE), "Retail bank")
+    assert statuses(results, "5") == {"Rack rails": Status.PASS, "Bezels": Status.PASS, "Cable management arms": Status.FLAG}
+    assert statuses(results, "6") == {"Storage management": Status.FLAG}
+    assert statuses(results, "4") == {"Data-at-rest encryption": Status.FLAG}
+
+
+def test_cable_at_the_wrong_speed_does_not_count(tmp_path):
+    bom = make_bom(tmp_path, [["N", "Dual Port 25GbE SFP28 Network Adapter", 1], ["C", "10GbE SFP+ DAC Cable", 2]])
+    assert statuses(checks.validate(bom), "1")["25GbE connectivity"] is Status.FLAG
+
+
+def test_breakout_cable_covers_four_ports(tmp_path):
+    bom = make_bom(tmp_path, [["N", "Dual Port 25GbE Network Adapter", 2], ["C", "100GbE QSFP28 to 4x25GbE SFP28 Breakout DAC Cable", 1]])
+    assert statuses(checks.validate(bom), "1")["25GbE connectivity"] is Status.PASS
+
+
+def test_redundant_power_and_per_system_quantities(tmp_path):
+    rows = [["S", "Rack Server 2U", 3], ["P", "Power Supply 1400W Redundant (1+1)", 1], ["C", "Power Cord C13 to C14", 2]]
+    assert statuses(checks.validate(make_bom(tmp_path, rows, basis="per_system")), "2") == {"Power cords": Status.PASS}
+    assert make_bom(tmp_path, rows, basis="per_system").total(Category.POWER_CORD) == 6
+
+
+def test_empty_bom_says_nothing_was_recognized(tmp_path):
+    bom = make_bom(tmp_path, [["A", "Mystery item", 1]])
+    assert any("No server, storage array or switch" in n for n in bom.notes)
+
+
+def test_rail_kit_with_an_arm_counts_for_both(tmp_path):
+    rows = [["S", "Rack Server 2U", 2], ["R", "Sliding Rails With Cable Management Arm", 2]]
+    results = statuses(checks.validate(make_bom(tmp_path, rows)), "5")
+    assert results["Rack rails"] is Status.PASS and results["Cable management arms"] is Status.PASS
+
+
+def test_included_warranty_does_not_clash_with_the_service(tmp_path):
+    rows = [["S", "PowerEdge R760 Server", 1], ["A", "ProSupport Plus, 60 Months", 1], ["B", "Hardware Limited Warranty, 36 Months", 1]]
+    results = statuses(checks.validate(make_bom(tmp_path, rows)), "7")
+    assert set(results.values()) == {Status.PASS}
+
+
+def test_term_from_a_duration_column(tmp_path):
+    path = tmp_path / "a.csv"
+    path.write_text("Part Number,Description,Service Duration (Months),Qty\nUCSC-C240,UCS C240M7 Rack,---,1\nCON-L1,24X7X4 UCS C240M7 Rack,36,1\n")
+    assert load(path).of(Category.SUPPORT)[0].term_years == 3
+
+
+# Claude's line review
+
+
+def test_line_review_can_fix_a_category_but_not_a_quantity(tmp_path):
+    bom = make_bom(tmp_path, [["A", "Mystery item", 3], ["R", "Rail Kit", 3]])
+    fix = {"line_id": "B1-L1", "category": "server", "speeds": None, "ports": None, "support_level": None, "term_years": None, "reason": "It is a server."}
+    line_reviewer.run(FakeClaude(BOM_line_review={"corrections": [fix, {**fix, "line_id": "B9-L9"}]}), bom, "total")
+    assert (bom.items[0].category, bom.items[0].qty, bom.items[1].parent) == ("server", 3, "B1-L1")
+    assert sum("Claude corrected" in n for n in bom.notes) == 1
+
+
+# Visualization and QA
+
+
+@pytest.fixture
+def safe():
+    return CustomerSafeInput([load(COMPUTE), load(STORAGE, 2)], "Private cloud")
+
+
+def edit(html, change):
+    model = bom_visualizer.extract(html)
+    change(model)
+    return bom_visualizer.render(model)
+
+
+def test_default_page_passes_qa(safe):
+    assert bom_qa.run(safe, bom_visualizer.run(safe), 1).decision == "PASS"
+
+
+@pytest.mark.parametrize("change", [
+    lambda m: m["inventory"].pop(),
+    lambda m: m["inventory"][0].update(qty=99),
+    lambda m: m["devices"][0].update(qty=99),
+    lambda m: m["racks"][0].pop(),
+    lambda m: m.update(summary="Ships with 77 servers."),
+    lambda m: m.update(summary="Some parts have a long lead time."),
+    lambda m: m.update(title=""),
+])  # fmt: skip
+def test_qa_catches_wrong_pages(safe, change):
+    assert bom_qa.run(safe, edit(bom_visualizer.run(safe), change), 1).decision == "REWORK_REQUIRED"
+
+
+def test_qa_rejects_a_changed_template_and_a_broken_page(safe):
+    html = bom_visualizer.run(safe)
+    assert not bom_qa.run(safe, html.replace("</body>", "<script>x()</script></body>"), 1).approved
+    assert bom_qa.run(safe, "<html></html>", 1).decision == "REJECTED"
+
+
+def test_bom_text_cannot_inject_markup(tmp_path):
+    bom = make_bom(tmp_path, [["A", "Rack Server 2U </script><script>alert(1)</script>", 1]])
+    html = bom_visualizer.run(CustomerSafeInput([bom]))
+    assert "<script>alert" not in html
+    assert bom_visualizer.extract(html)["inventory"][0]["description"].endswith("<script>alert(1)</script>")
+
+
+def test_racks_never_overlap_or_overflow():
+    devices = [{"id": k, "kind": k, "units": u, "qty": q} for k, u, q in (("server", 2, 50), ("storage", 5, 3), ("switch", None, 4))]
+    racks = bom_visualizer.lay_out_racks(devices)
+    assert sum(len(r) for r in racks) == 57
+    for rack in racks:
+        used = [u for p in rack for u in range(p["bottom"], p["bottom"] + p["units"])]
+        assert len(used) == len(set(used)) and min(used) >= 1 and max(used) <= 42
+
+
+# RFQ BOM Validator
+
+
+def test_claims_without_proof_are_not_accepted():
+    boms, document = [load(COMPUTE)], Document("r.txt", [("line 1", "Servers must have 1 TB of memory. Two GPUs are required.")])
+    row = {"location": "line 1", "requirement_quote": "Servers must have 1 TB of memory.", "status": "COMPLIANT",
+           "evidence_line_ids": ["B1-L3"], "explanation": "16 x 64 GB per server.", "action": ""}
+    claude = FakeClaude(RFQ_BOM_Validator={"requirements": [
+        row, {**row, "requirement_quote": "Two GPUs are required.", "evidence_line_ids": ["B1-L999"]}, {**row, "requirement_quote": "Invented text."}]})
+    report = rfq_bom_validator.run(boms, document, "", "RFQ", claude)
+    assert [r.status for r in report.results] == ["COMPLIANT", "CANNOT DETERMINE"]
+    assert "1 requirements were dropped" in report.notes[0]
+
+
+def test_offline_comparison_judges_nothing():
+    report = rfq_bom_validator.run([load(COMPUTE)], Document("r.txt", [("line 1", "Each server must have 1 TB of memory.")]), "", "RFQ")
+    assert [r.status for r in report.results] == ["NEEDS REVIEW"]
+
+
+# Supply Chain Risk Advisor
+
+
+HEADER = "part_number,vendor,status,replacement,regions,publication,published,link,note\n"
+
+
+def test_advisor_reports_only_matching_part_and_region(tmp_path):
+    (tmp_path / "a.csv").write_text(HEADER + "EX-NIC-25,,Extended lead time,,Germany,Bulletin 1,2026-12-01,,\nEX-MEM-64,,Constrained,,Japan,Bulletin 2,2026-12-01,,\n")
+    result = supply_chain_risk_advisor.run([load(COMPUTE)], "Germany", "", tmp_path)
+    assert [f.sku for f in result.findings] == ["EX-NIC-25"]
+    assert (result.state, result.assessed, result.total) == ("partial", 1, 14)
+
+
+@pytest.mark.parametrize("region", ["", "Global", "tbd"])
+def test_advisor_blocks_on_a_broad_region(tmp_path, region):
+    assert supply_chain_risk_advisor.run([load(COMPUTE)], region, "", tmp_path).state == "blocked"
+
+
+def test_advisor_blocks_without_sources(tmp_path):
+    assert supply_chain_risk_advisor.run([load(COMPUTE)], "Germany", "", tmp_path / "none").state == "blocked"
+
+
+def test_advisor_drops_findings_the_bulletin_does_not_support(tmp_path):
+    (tmp_path / "b.txt").write_text("In Germany, part EX-NIC-25 has an extended lead time.")
+    good = {"line_id": "B1-L5", "status": "extended lead time", "replacement": "", "regions": "Germany", "published": "", "link": "",
+            "quote": "part EX-NIC-25 has an extended lead time"}
+    claude = FakeClaude(Supply_Chain_Risk_Advisor={"findings": [good, {**good, "quote": "EX-NIC-25 is discontinued"}, {**good, "replacement": "EX-NIC-99"}]})
+    result = supply_chain_risk_advisor.run([load(COMPUTE)], "Germany", "", tmp_path, claude)
+    assert len(result.findings) == 1 and any("2 findings" in g for g in result.gaps)
+
+
+# Whole runs
+
+
+def request(**changes):
+    return Request(**{"boms": [Upload.of(COMPUTE), Upload.of(STORAGE)], "region": "Germany", **changes})
+
+
+def test_full_run_offline_keeps_internal_findings_out_of_customer_files(tmp_path):
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    (sources / "a.csv").write_text(HEADER + "EX-NIC-25,,ZEBRASTATUS,ZEBRAPART,Germany,ZEBRABULLETIN,2026-12-01,,\n")
+    result = run(request(compare=True, requirements=Upload.of(RFQ), visualize=True, present=True), Settings(sources_dir=sources), tmp_path / "out")
+    report = (tmp_path / "out/internal/report.md").read_text()
+    order = ["BOM Validation Report", "Cross-BOM Summary", "Supply Chain Availability", "BOM-to-RFQ Compliance Report", "Customer files"]
+    assert sorted(order, key=report.index) == order
+    assert "ZEBRAPART" in report
+    slides = " ".join(s.text_frame.text for slide in Presentation(str(result.pptx)).slides for s in slide.shapes if s.has_text_frame)
+    for text in (result.html.read_text(), slides):
+        assert "ZEBRA" not in text and "NEEDS REVIEW" not in text and "GPUs for inference" not in text
+    rows = [r for slide in Presentation(str(result.pptx)).slides for s in slide.shapes if s.has_table for r in list(s.table.rows)[1:]]
+    assert len(rows) >= 24
+
+
+BAD = {"title": "Private cloud", "subtitle": "", "summary": "It has 999 servers.", "highlights": [], "device_roles": []}
+
+
+def test_rework_then_approval(tmp_path):
+    claude = FakeClaude(BOM_line_review={"corrections": []}, BOM_QA={"findings": []},
+                        BOM_Visualizer=lambda d: {**BAD, "summary": "It has 4 servers."} if "fix_these_findings" in d else BAD)
+    result = run(request(visualize=True), Settings(sources_dir=tmp_path), tmp_path / "out", claude)
+    assert [q.decision for q in result.qa] == ["REWORK_REQUIRED", "PASS"]
+
+
+def test_three_failures_leave_a_draft_and_no_presentation(tmp_path):
+    claude = FakeClaude(BOM_line_review={"corrections": []}, BOM_QA={"findings": []}, BOM_Visualizer=BAD)
+    result = run(request(visualize=True, present=True), Settings(sources_dir=tmp_path), tmp_path / "out", claude)
+    assert len(result.qa) == 3 and result.pptx is None
+    assert result.html.name == "DRAFT-visualization.html" and not list((tmp_path / "out/customer").iterdir())
+    assert "did not pass QA after 3 rounds" in (tmp_path / "out/internal/report.md").read_text()
+
+
+def test_customer_agents_never_receive_the_requirements_or_sources(tmp_path):
+    claude = FakeClaude(BOM_line_review={"corrections": []}, BOM_QA={"findings": []}, BOM_Visualizer={**BAD, "summary": "A private cloud."},
+                        RFQ_BOM_Validator={"requirements": []}, HTML_to_PPTX_Converter={"slides": [{"key": "overview", "title": "Has 999 servers", "takeaway": ""}]})
+    notes = tmp_path / "notes.txt"
+    notes.write_text("SUPPORTNOTE")
+    result = run(request(compare=True, requirements=Upload.of(RFQ), visualize=True, present=True, supporting=[Upload.of(notes)]),
+                 Settings(sources_dir=tmp_path / "none"), tmp_path / "out", claude)
+    seen = {agent: json.dumps(data) for agent, data in claude.calls}
+    for agent in ("BOM Visualizer", "BOM QA", "HTML to PPTX Converter"):
+        assert "GPUs for inference" not in seen[agent] and "SUPPORTNOTE" in seen[agent]
+    assert "SUPPORTNOTE" not in seen["RFQ BOM Validator"] + seen["BOM line review"]
+    assert "standard title" in result.presentation_note
+
+
+def test_marked_files_are_not_sent_to_claude(tmp_path):
+    marked = tmp_path / "bom.csv"
+    marked.write_text("CONFIDENTIAL,,\nPart Number,Description,Qty\nA1,Rack Server 2U,1\n")
+    claude = FakeClaude(BOM_line_review={"corrections": []})
+    result = run(Request([Upload.of(marked)], "Germany"), Settings(sources_dir=tmp_path / "none"), tmp_path / "a", claude)
+    assert not claude.calls and result.markings and not result.used_claude
+    run(Request([Upload.of(marked)], "Germany", allow_marked=True), Settings(sources_dir=tmp_path / "none"), tmp_path / "b", claude)
+    assert claude.calls
+
+
+def test_one_bad_bom_does_not_stop_the_run(tmp_path):
+    bad = tmp_path / "bad.xlsx"
+    bad.write_bytes(b"x")
+    result = run(Request([Upload.of(bad), Upload.of(COMPUTE)], "Germany"), Settings(sources_dir=tmp_path), tmp_path / "out")
+    assert [b.index for b in result.boms] == [2] and "bad.xlsx" in result.notes[0]
+    with pytest.raises(NoReadableBom):
+        run(Request([Upload.of(bad)], "Germany"), Settings(sources_dir=tmp_path), tmp_path / "out2")
+
+
+# The call to Claude
+
+
+def test_llm_sends_a_valid_request_and_reads_the_answer():
+    """Runs the real SDK against a stand-in server, so a wrong parameter or schema shows up."""
+    import anthropic
+    import httpx2
+
+    from bom_validator.llm import Claude
+
+    sent = []
+
+    def handler(http_request):
+        sent.append((http_request, json.loads(http_request.content)))
+        message = {"id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [], "stop_reason": None, "stop_sequence": None,
+                   "usage": {"input_tokens": 10, "output_tokens": 1}}
+        events = [
+            {"type": "message_start", "message": message},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": '{"findings": []}'}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 5}},
+            {"type": "message_stop"},
+        ]
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, text="".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events))
+
+    client = anthropic.Anthropic(api_key="test", http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)))
+    claude = Claude(Settings(), client)
+    assert claude.ask("BOM QA", "Review.", {"a": 1}, bom_qa.Review).findings == []
+    http_request, body = sent[0]
+    assert body["model"] == "claude-opus-5-6" and body["fallbacks"] == "default" and body["output_config"]["effort"] == "medium"
+    assert body["output_config"]["format"]["type"] == "json_schema"
+    assert "server-side-fallback-2026-07-01" in http_request.headers["anthropic-beta"]
+    assert claude.usage["input_tokens"] == 10
+
+
+# The form
+
+
+def test_form_runs_a_request_and_serves_the_files(tmp_path):
+    app = create_app(Settings(sources_dir=tmp_path / "none"), tmp_path / "out")
+    client = app.test_client()
+    assert "Compare BOM against RFQ" in client.get("/").text
+    assert client.post("/runs", data={"region": ""}).status_code == 400
+    assert client.post("/runs", data={}, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.get("/", headers={"Host": "evil.example"}).status_code == 403
+    with COMPUTE.open("rb") as f:
+        where = client.post("/runs", data={"region": "Germany", "visualize": "yes", "bom1": (f, "My BOM.xlsx")}).headers["Location"]
+    page = SimpleNamespace(text="Working")
+    for _ in range(200):
+        page = client.get(where)
+        if "Working" not in page.text:
+            break
+        __import__("time").sleep(0.05)
+    assert "Internal report" in page.text and "Interactive visualization" in page.text
+    assert "My BOM.xlsx" in client.get(where + "/report.html").text
+    assert client.get(where + "/run.json").status_code == 404
+
+
+def test_findings_schema_round_trip():
+    assert Finding.model_validate({"severity": "minor", "location": "a", "problem": "b", "remediation": "c"})

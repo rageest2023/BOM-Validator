@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block refresh %}{% if not state.done %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block body %}
+<h1>{% if not state.done %}Working{% elif state.error %}The run did not finish{% else %}Results{% endif %}</h1>
+{% if not state.done %}<section aria-live="polite">{{ state.step }}...</section>
+{% elif state.error %}<section class="error" role="alert">{{ state.error }}</section>
+{% else %}
+{% for folder, title in (("internal", "For you only"), ("customer", "For the customer")) %}
+{% set mine = files | selectattr(1, "equalto", folder) | list %}
+{% if mine %}<section><h2>{{ title }}</h2><ul>{% for name, _, label in mine %}<li><a href="/runs/{{ key }}/{{ name }}" target="_blank" rel="noopener">{{ label }}</a></li>{% endfor %}</ul></section>{% endif %}
+{% endfor %}
+{% set notes = state.result.notes + ([state.result.presentation_note] if state.result.presentation_note else []) %}
+{% if notes %}<section><h2>Notes</h2><ul>{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul></section>{% endif %}
+{% endif %}
+{% if state.done %}<p><a href="/">Start another run</a></p>{% endif %}
+{% endblock %}

@@ -1,0 +1,74 @@
+"""Command line: `bom-validator serve` opens the form, `bom-validator run` runs one request."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from .config import Settings
+from .llm import AgentError, Claude
+from .orchestrator import NoReadableBom, Request, Upload, run
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="bom-validator", description="Validate data center BOMs before quoting.")
+    parser.add_argument("--config", help="settings file (see src/bom_validator/data/settings.toml)")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    serve = commands.add_parser("serve", help="open the upload form on this computer")
+    serve.add_argument("--port", type=int, default=8080)
+    serve.add_argument("--output", type=Path, default=Path("output"))
+
+    r = commands.add_parser("run", help="run one request")
+    r.add_argument("bom", nargs="+", type=Path, help="1 to 10 BOM files (.xlsx or .csv), the primary one first")
+    r.add_argument("--region", required=True, help="deployment country or region")
+    r.add_argument("--context", default="", help="customer vertical, use case or other context")
+    r.add_argument("--rfq", type=Path, help="requirements file to compare with (RFQ, RFP or tender)")
+    r.add_argument("--supporting", nargs="*", type=Path, default=[], help="up to 3 supporting documents")
+    r.add_argument("--visualize", action="store_true", help="make the interactive HTML page")
+    r.add_argument("--present", action="store_true", help="also make the PowerPoint and PDF (implies --visualize)")
+    r.add_argument("--offline", action="store_true", help="use only the fixed rules and send nothing to Claude")
+    r.add_argument("--allow-marked", action="store_true", help="allow files marked confidential to be sent to Claude")
+    r.add_argument("--output", type=Path, default=Path("output"))
+    args = parser.parse_args(argv)
+
+    try:
+        settings = Settings.load(args.config)
+    except (OSError, ValueError, TypeError) as exc:
+        parser.error(f"settings: {exc}")
+    if args.command == "serve":
+        from .web import create_app
+
+        print(f"Open http://127.0.0.1:{args.port} (press Ctrl+C to stop)")
+        create_app(settings, args.output).run(host="127.0.0.1", port=args.port, threaded=True)
+        return 0
+
+    files = [*args.bom, *args.supporting, *([args.rfq] if args.rfq else [])]
+    if absent := [str(f) for f in files if not f.is_file()]:
+        parser.error(f"file not found: {', '.join(absent)}")
+    request = Request(
+        boms=[Upload.of(p) for p in args.bom], region=args.region, context=args.context,
+        requirements=Upload.of(args.rfq) if args.rfq else None, compare=bool(args.rfq),
+        visualize=args.visualize or args.present, present=args.present,
+        supporting=[Upload.of(p) for p in args.supporting], allow_marked=args.allow_marked,
+    )
+    folder = args.output / datetime.now().strftime("%Y%m%d-%H%M%S")
+    try:
+        result = run(request, settings, folder, None if args.offline else Claude(settings), print)
+    except (AgentError, NoReadableBom, ValueError) as exc:
+        print(f"Error: {exc}. Add --offline to run without Claude." if isinstance(exc, AgentError) else f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(f"\nInternal report: {folder / 'internal' / 'report.html'}")
+    for path in (result.html, result.pptx, result.pdf):
+        if path:
+            print(f"{'Customer file' if path.parent.name == 'customer' else 'Draft, not approved'}: {path}")
+    for note in [*result.notes, result.presentation_note]:
+        if note:
+            print(f"Note: {note}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

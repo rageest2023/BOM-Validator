@@ -1,0 +1,95 @@
+# Appendix A of the guidelines in machine-readable form. Patterns are case-insensitive
+# regular expressions. To support another vendor, copy a block and edit it.
+#
+# Support levels are ranked only within one vendor: basic < standard < premium.
+
+[dell]
+name = "Dell"
+detect = ['\bdell\b', '\bpoweredge\b', '\bpowerstore\b', '\bpowerscale\b', '\bpowerswitch\b', '\bidrac', '\bprosupport\b', '\bprodeploy\b']
+server = ['\bpoweredge\s+(r|c|t|xe|xr|mx|fc)\d{2,4}\w*']
+storage = ['\bpowerstore\s+\d+', '\bpowerscale\s+\w+', '\bpowervault\s+me\w+', '\bpowermax\s+\d+', '\bunity\s*xt\b']
+switch = ['\bpowerswitch\s+\w+']
+deployment = ['\bprodeploy\b', '\bbasic deployment\b']
+bmc = 'iDRAC'
+bmc_full = ['\bidrac\d*\W+(enterprise|datacenter)\b']
+bmc_partial = ['\bidrac\d*\W+(basic|core|express)\b']
+bmc_included = false
+bmc_need = "an iDRAC Enterprise or Datacenter license"
+fleet = ['\bopenmanage enterprise\b', '\bome advanced\b']
+storage_mgmt = ['\bpowerstore manager\b', '\bdell aiops\b', '\bcloudiq\b']
+support_basic = ['\bbasic hardware (support|warranty)\b', '\bbasic support\b']
+support_standard = ['\bprosupport\b(?!\s*plus)', '\bprosupport one\b']
+support_premium = ['\bprosupport\s*plus\b']
+
+[cisco]
+name = "Cisco"
+detect = ['\bcisco\b', '\bucs[ -]?[cbx]?\d', '\bucsc?-', '\bnexus\b', '\bn9k-', '\bintersight\b', '\bsmart net\b', '\bsmartnet\b', '\bcon-']
+server = ['\bucs\s+[cbx]\d{3}\w*\s*m\d']
+support_sku = ['^con-']
+storage = []
+switch = ['\bnexus\s+\d{4,5}\w*', '\bcatalyst\s+\d{4}\w*', '\bfabric interconnect\b', '\bmds\s+\d{4}\w*']
+deployment = ['\bunified computing services\b']
+bmc = 'Cisco IMC'
+bmc_full = []
+bmc_partial = []
+bmc_included = true
+bmc_need = "no separate license identified for Cisco IMC"
+fleet = ['\bintersight\b.*\b(essentials|advantage)\b']
+storage_mgmt = []
+support_basic = ['\bcisco support basic\b']
+support_standard = ['\bcisco support standard\b', '\bsmart ?net\b', '\bsolution support\b']
+support_premium = ['\bcisco support signature\b']
+
+[hpe]
+name = "HPE"
+detect = ['\bhpe\b', '\bproliant\b', '\bilo\b', '\balletra\b', '\bsynergy\b', '\baruba\b']
+server = ['\bproliant\s+(dl|ml|bl|rl)\d{2,3}\w*', '\bsynergy\s+\d{3}\w*', '\bapollo\s+\w+']
+storage = ['\balletra\b', '\bprimera\b', '\bnimble storage\b', '\bmsa\s+\d{4}\w*']
+switch = ['\baruba\b.*\bswitch\b', '\bflexfabric\b.*\bswitch\b', '\bstorefabric\s+sn\w+']
+deployment = ['\binstallation and startup\b', '\binstall(ation)? & startup\b', '\bfactory express\b']
+bmc = 'iLO'
+bmc_full = ['\bilo\b.*\badvanced\b', '\boneview\b.*\badvanced\b']
+bmc_partial = ['\bilo\b.*\b(standard|essentials)\b']
+bmc_included = false
+bmc_need = "an iLO Advanced license"
+fleet = ['\bcompute ops management\b', '\boneview\b']
+storage_mgmt = ['\bdata services cloud console\b']
+support_basic = ['\btech care basic\b', '\btc basic\b']
+support_standard = ['\btech care essential\b', '\btc essential\b']
+support_premium = ['\btech care critical\b', '\btc critical\b', '\bcomplete care\b']
+
+[lenovo]
+name = "Lenovo"
+detect = ['\blenovo\b', '\bthinksystem\b', '\bthinkagile\b', '\bxclarity\b', '\bxcc\d?\b']
+server = ['\bthink(system|agile)\s+(sr|st|sd|sn|hx|vx|mx)\d{3}\w*']
+storage = ['\bthinksystem\s+d[egms]\d{3,4}\w*']
+switch = ['\bthinksystem\b.*\bswitch\b']
+deployment = ['\binfrastructure deployment services?\b']
+bmc = 'XClarity Controller'
+bmc_full = ['\bxcc2?\b.*\bplatinum\b', '\bxcc3\b.*\bpremier\b', '\bxclarity controller\b.*\b(platinum|premier)\b']
+bmc_partial = ['\b(xcc\d?|xclarity controller)\b.*\bstandard\b']
+bmc_included = false
+bmc_need = "an XCC2 Platinum or XCC3 Premier license"
+fleet = ['\bxclarity (one|administrator|orchestrator|pro)\b']
+storage_mgmt = []
+support_basic = ['\b(standard|foundation) (support|service)\b']
+support_standard = ['\bpremier support\b(?!\s*plus)', '\bessential service\b']
+support_premium = ['\bpremier support plus\b', '\badvanced service\b']
+
+[supermicro]
+name = "Supermicro"
+detect = ['\bsupermicro\b', '\bsupercloud\b', '\bsys-\d', '\bas -\d{4}', '\bsft-', '\bssg-\d']
+server = ['\bsys-\d{3,4}\w*(-\w+)*', '\bas -\d{4}\w*(-\w+)*', '\bsupermicro\b.*\bsuperserver\b']
+storage = ['\bssg-\w+(-\w+)*']
+switch = ['\bss[eh]-\w+(-\w+)*', '\bsupermicro\b.*\bswitch\b']
+deployment = ['\bonsite installation\b', '\brack integration\b']
+bmc = 'BMC'
+bmc_full = ['\bsft-oob-lic\b', '\bsft-dcms\b', '\bsft-sysmgmt\b', '\bout[- ]of[- ]band\b.*\blicen[sc]e\b']
+bmc_partial = []
+bmc_included = false
+bmc_need = "an out-of-band management license or a higher management bundle"
+fleet = ['\bsupercloud composer\b', '\bserver manager\b', '\bsft-dcms-single\b', '\bsft-sysmgmt\b']
+storage_mgmt = []
+support_basic = ['\bonsite\b.*\b(bronze|silver)\b', '\b(bronze|silver)\b.*\bonsite\b']
+support_standard = ['\bonsite\b.*\bgold\b', '\bgold\b.*\bonsite\b']
+support_premium = ['\bmission critical\b']
