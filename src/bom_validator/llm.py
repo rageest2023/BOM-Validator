@@ -82,7 +82,7 @@ class Claude:
 def bom_data(bom: Bom, classified: bool = True) -> dict[str, Any]:
     lines = []
     for i in bom.items:
-        line = {"id": i.id, "sheet": i.sheet, "row": i.row, "sku": i.sku, "description": i.description, "qty": i.qty}
+        line = {"id": i.id, "sheet": i.sheet, "ref": i.ref, "sku": i.sku, "description": i.description, "qty": i.qty}
         if classified:
             line |= {"category": i.category.value, "under": i.parent}
         lines.append(line)

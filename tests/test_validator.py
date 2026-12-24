@@ -17,6 +17,7 @@ from bom_validator.agents import (
 from bom_validator.classify import classify
 from bom_validator.config import Settings
 from bom_validator.llm import AgentError
+from bom_validator.markings import find_marking
 from bom_validator.models import Category, CustomerSafeInput, Document, Finding, Status
 from bom_validator.orchestrator import NoReadableBom, Request, Upload, run
 from bom_validator.readers import UnreadableFile, read_bom
@@ -65,7 +66,7 @@ def statuses(results, category):
 def test_reads_header_below_a_title_and_ignores_prices():
     bom = read_bom(COMPUTE, 1)
     assert len(bom.items) == 14
-    assert (bom.items[0].sku, bom.items[0].qty, bom.items[0].row) == ("EX-SRV-2U", 4, 4)
+    assert (bom.items[0].sku, bom.items[0].qty, bom.items[0].ref) == ("EX-SRV-2U", 4, "row 4")
 
 
 def test_finds_columns_by_content_without_a_header(tmp_path):
@@ -83,13 +84,95 @@ def test_unreadable_files_are_reported(tmp_path, name, content):
         read_bom(tmp_path / name, 1)
 
 
+def test_product_quantity_applies_to_the_options_below_it(tmp_path):
+    path = tmp_path / "x.csv"
+    with path.open("w", newline="") as f:
+        csv.writer(f).writerows([
+            ["Product Name", "Product Qty", "Module", "Option ID", "Option Description", "SKU", "Option Qty"],
+            ["Example server", 3, "", "", "", "", ""],
+            ["", "", "Base", "A1", "PowerEdge R760 Server", "111-AAAA", 1],
+            ["", "", "Power Supply", "B1", "Dual, Hot-Plug, Redundant Power Supply (1+1), 1400W", "111-BBBB", 1],
+            ["", "", "Power Cords", "C1", "C13 to C14, PDU Style, 2m Power Cord", "111-CCCC", 2],
+            ["", "", "Regulatory", "D1", "PowerEdge R760 CE Marking", "111-DDDD", 1],
+            ["Example switch", 2, "", "", "", "", ""],
+            ["", "", "Base", "A2", "S5232F-ON Networking Switch 32x100GbE", "222-AAAA", 1],
+        ])
+    bom = load(path)
+    assert [(i.category.value, i.qty) for i in bom.items] == [
+        ("server", 3), ("power_supply", 3), ("power_cord", 6), ("other", 3), ("switch", 2)]
+    assert bom.items[4].parent is None
+    results = statuses(checks.validate(bom), "2")
+    assert results["Power cords"] is Status.PASS
+    assert results["Power supply count not stated"] is Status.FLAG
+
+
+@pytest.fixture
+def pdf_quote(tmp_path):
+    from reportlab.pdfgen.canvas import Canvas
+
+    x = (26, 80, 165, 390, 440, 500, 560)
+    pages = [[
+        ("1.0", "UCSC-EXAMPLE-1", "UCS C220 M8 Rack Server 1U", "---", "84", "N/A", "10"),
+        ("1.0.1", "CON-SNBD-EXAMPLE", "NEXT BUS DAY UCS C220 M8 Rack", "36", "N/A", "N/A", "10"),
+        ("1.1", "EX-PSU-1", "1200W AC Power Supply for Rack Servers", "---", "84", "N/A", "20"),
+        ("1.2", "EX-CORD-1", "Cabinet Jumper Power Cord, C13-C14", "---", "84", "N/A", "20"),
+    ], [
+        ("2.0", "EX-PSU-1=", "1200W AC Power Supply for Rack Servers", "---", "84", "N/A", "2"),
+        ("3.0", "EX-SFP-T", "1000BASE-T SFP transceiver for Category 5", "---", "17", "N/A", "12"),
+    ]]
+    canvas = Canvas(str(tmp_path / "quote.pdf"), pagesize=(612, 792))
+    for rows in pages:
+        canvas.setFont("Helvetica", 7)
+        canvas.drawString(26, 740, "Price Estimate. For Federal Government: Yes")
+        for at, text in zip(x, ("Line Number", "Part Number", "Description", "Service", "Lead Time", "Pricing", "Qty"), strict=True):
+            canvas.drawString(at, 700, text)
+        canvas.drawString(390, 693, "Duration")
+        canvas.drawString(440, 693, "(Days)")
+        canvas.drawString(390, 686, "(Months)")
+        for n, row in enumerate(rows):
+            for at, text in zip(x, row, strict=True):
+                canvas.drawString(at, 670 - 12 * n, text)
+        canvas.showPage()
+    canvas.save()
+    return tmp_path / "quote.pdf"
+
+
+def test_reads_a_numbered_pdf_quote(pdf_quote):
+    bom = load(pdf_quote)
+    assert [(i.ref, i.category.value, i.qty) for i in bom.items] == [
+        ("line 1.0", "server", 10), ("line 1.0.1", "support", 10), ("line 1.1", "power_supply", 20),
+        ("line 1.2", "power_cord", 20), ("line 2.0", "power_supply", 2), ("line 3.0", "transceiver", 12)]
+    assert bom.items[1].term_years == 3
+    assert bom.items[5].speeds == ("1GbE",)
+    results = checks.validate(bom)
+    cords = next(r for r in results if r.item == "Power cords")
+    assert cords.status is Status.PASS and "2 spare" in cords.details
+    assert statuses(results, "4")["Data-at-rest encryption"] is Status.FLAG
+
+
+def test_multi_speed_adapters_share_one_connectivity_row(tmp_path):
+    bom = make_bom(tmp_path, [
+        ["N1", "Quad Port 10/25GbE SFP28 Adapter", 2], ["T1", "SFP+ SR Optic, 10GbE", 3],
+        ["N2", "Dual Port 10GbE Base-T Adapter", 1],
+        ["D1", "M.2 boot card with 2 M.2 960GB SSD", 2]])
+    facts = bom_visualizer.build_facts([bom])
+    assert facts["network"] == [
+        {"speed": "10GbE/25GbE", "ports": 8, "links": 3}, {"speed": "10GbE copper (RJ45)", "ports": 2, "links": 0}]
+    assert facts["totals"]["Drives"] == 4
+
+
+def test_a_confidential_page_footer_is_a_marking():
+    footer = "Example Systems, Inc. - Confidential and Proprietary Page 1 A long company slogan follows the page number"
+    assert find_marking(Document("quote.pdf", [("page 1", footer)]))
+
+
 # Classification
 
 
 @pytest.mark.parametrize("text,category", [
     ("All-flash Storage Array 2U, dual controller", "storage"),
     ("PowerEdge R760 Server", "server"),
-    ("PowerEdge R760 Motherboard with Broadcom LOM", "nic"),
+    ("PowerEdge R760 Motherboard with Broadcom LOM", "other"),
     ("PowerEdge R760 Shipping", "other"),
     ("UCS C240 M7 Rack Server", "server"),
     ("ProLiant DL380 Gen11", "server"),
@@ -138,7 +221,7 @@ def test_each_vendors_remote_management_license(tmp_path, vendor):
 
 def test_cisco_needs_no_separate_controller_license(tmp_path):
     bom = make_bom(tmp_path, [["S", "Cisco UCS C240 M7 Rack Server", 1]])
-    assert statuses(checks.validate(bom), "6")["Cisco Cisco IMC license"] is Status.PASS
+    assert statuses(checks.validate(bom), "6")["Cisco IMC license"] is Status.PASS
 
 
 # The seven checks

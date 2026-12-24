@@ -7,9 +7,9 @@
 <section>
   <h2>Bills of materials</h2>
   <label for="bom1">BOM File 1 (required)</label>
-  <input type="file" id="bom1" name="bom1" accept=".xlsx,.xlsm,.csv,.tsv" required>
+  <input type="file" id="bom1" name="bom1" accept=".xlsx,.xlsm,.csv,.tsv,.pdf" required>
   <details><summary>Add BOM Files 2 to {{ boms }}</summary>
-  {% for n in range(2, boms + 1) %}<label for="bom{{ n }}">BOM File {{ n }}</label><input type="file" id="bom{{ n }}" name="bom{{ n }}" accept=".xlsx,.xlsm,.csv,.tsv">{% endfor %}
+  {% for n in range(2, boms + 1) %}<label for="bom{{ n }}">BOM File {{ n }}</label><input type="file" id="bom{{ n }}" name="bom{{ n }}" accept=".xlsx,.xlsm,.csv,.tsv,.pdf">{% endfor %}
   </details>
   <label for="region">Deployment Country or Region (required)</label>
   <input type="text" id="region" name="region" required placeholder="Germany">

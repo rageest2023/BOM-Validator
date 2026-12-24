@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--output", type=Path, default=Path("output"))
 
     r = commands.add_parser("run", help="run one request")
-    r.add_argument("bom", nargs="+", type=Path, help="1 to 10 BOM files (.xlsx or .csv), the primary one first")
+    r.add_argument("bom", nargs="+", type=Path, help="1 to 10 BOM files (.xlsx, .csv or .pdf), the primary one first")
     r.add_argument("--region", required=True, help="deployment country or region")
     r.add_argument("--context", default="", help="customer vertical, use case or other context")
     r.add_argument("--rfq", type=Path, help="requirements file to compare with (RFQ, RFP or tender)")

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import docx
 import openpyxl
+import pdfplumber
 import pypdf
 
 from .models import Bom, Document, LineItem
@@ -18,8 +19,8 @@ class UnreadableFile(Exception):
     """The file is missing, corrupted, password-protected or has no usable content."""
 
 
-# Header names seen in vendor exports, best match first. Used as hints only: if no header
-# row is found, columns are identified by their content.
+# Header names seen in vendor exports, best match first. When several columns match, the one
+# that is filled in most often on lines with a quantity wins.
 HEADERS = {
     "qty": (
         r"(ext(ended)?|total|order)\.? (qty|quantity)",
@@ -27,20 +28,29 @@ HEADERS = {
         r"(qty|quantity) .*",
         r".* (qty|quantity)",
     ),
-    "sku": (
-        r"(sku|part|product|material|mfg part|manufacturer part|option|item)[ -]?(number|no\.?|num|#|id|code)s?",
-        r"skus?|mpn|p/n|part|product id",
-        r"(product|part|item)",
-    ),
     "description": (
-        r"(product |item |part |line )?(description|desc\.?)",
-        r"(product |item )?name",
+        r"(product |item |part |line |option )?(description|desc\.?)",
+        r"(option|item|component|product|part) name|name",
         r"(product|item|component|option|configuration)",
     ),
-    "months": (r"(service )?(duration|term) ?\(?months?\)?",),
+    "sku": (
+        r"skus?|mpn|p/n|part|(sku|part|product|material|mfg part|manufacturer part)[ -]?(number|no\.?|num|#|id|code)s?",
+        r"(option|item)[ -]?(number|no\.?|num|#|id|code)s?",
+        r"(product|part|item)",
+    ),
+}
+# Optional columns. "system" columns name a configured product and how many of it are ordered;
+# the lines below it then list quantities for one product.
+OPTIONAL = {
+    "system": r"(product|system|solution|config(uration)?|bundle) name",
+    "system_qty": r"(product|system|solution|config(uration)?|bundle) (qty|quantity)",
+    "module": r"module( name)?|option (class|type|category)|category",
+    "line": r"line( ?(number|no\.?|#|item))?|item no\.?",
+    "months": r"(service )?(duration|term) ?\(?(months?)?\)?",
 }
 UNIT_QTY = re.compile(r"unit (qty|quantity)|(qty|quantity) (per|/) ?(unit|system|server)", re.I)
 SKU_LIKE = re.compile(r"^(?=.*\d)[A-Z0-9][A-Z0-9#./_+ -]{2,39}$", re.I)
+NUMBERED = re.compile(r"\d+(\.\d+)+")
 
 
 def _rows(path: Path) -> list[tuple[str, list[list[str]]]]:
@@ -64,13 +74,93 @@ def _rows(path: Path) -> list[tuple[str, list[list[str]]]]:
             except csv.Error:
                 dialect = csv.excel_tab if suffix == ".tsv" else csv.excel
             return [("CSV", [[c.strip() for c in row] for row in csv.reader(io.StringIO(text), dialect)])]
+        if suffix == ".pdf":
+            return [("PDF", _pdf_rows(path))]
     except UnreadableFile:
         raise
     except Exception as exc:  # openpyxl raises many types for damaged or encrypted files
         raise UnreadableFile(f"{path.name} could not be opened ({type(exc).__name__})") from exc
     if suffix == ".xls":
         raise UnreadableFile(f"{path.name} is in the old .xls format. Save it as .xlsx and upload it again")
-    raise UnreadableFile(f"{path.name} is not an Excel or CSV file")
+    raise UnreadableFile(f"{path.name} is not an Excel, CSV or PDF file")
+
+
+def _pdf_rows(path: Path) -> list[list[str]]:
+    """Rebuild the line-item table of a PDF quote from the position of each word."""
+    out: list[list[str]] = []
+    columns: list[tuple[float, float, str]] = []  # left edge, right edge, heading
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages:
+            lines: list[list[dict]] = []
+            for word in sorted(page.extract_words(), key=lambda w: (w["top"], w["x0"])):
+                if lines and abs(word["top"] - lines[-1][0]["top"]) < 2.5:
+                    lines[-1].append(word)
+                else:
+                    lines.append([word])
+            in_table, heading, first = False, None, False
+            for line in lines:
+                cells = _pdf_cells(line)
+                texts = [t for *_, t in cells]
+                if _match_headers(texts):
+                    first = not columns
+                    if first:
+                        out.append(texts)
+                    columns, in_table, heading = cells, True, line
+                    continue
+                if not in_table:
+                    if not columns:
+                        out.append([" ".join(texts)])
+                    continue
+                if heading and line[0]["top"] - heading[0]["top"] < 1.3 * (heading[0]["bottom"] - heading[0]["top"]):
+                    # The heading wraps, such as "Service / Duration / (Months)".
+                    for w in line:
+                        n = _pdf_column(w["x0"], w["x1"], columns)
+                        columns[n] = (*columns[n][:2], f"{columns[n][2]} {w['text']}")
+                    if first:
+                        out[-1] = [h for *_, h in columns]
+                    heading = line
+                    continue
+                heading = None
+                row = [""] * len(columns)
+                for left, right, text in cells:
+                    n = _pdf_column(left, right, columns)
+                    row[n] = f"{row[n]} {text}".strip()
+                qty = next(n for n, (*_, h) in enumerate(columns) if re.fullmatch(HEADERS["qty"][1], h, re.I)
+                           or re.search(r"\b(qty|quantity)\b", h, re.I))
+                if row[qty] or len(out) < 2:
+                    out.append(row)
+                elif _number(out[-1][qty] if qty < len(out[-1]) else "") is not None:
+                    _pdf_wrap(out[-1], row, columns)
+    if not columns:
+        raise UnreadableFile(f"{path.name} has no table with a description and a quantity column")
+    return out
+
+
+def _pdf_cells(words: list[dict]) -> list[tuple[float, float, str]]:
+    """Join the words of one line into cells. A gap wider than about one letter starts a new cell."""
+    cells: list[list] = []
+    for w in sorted(words, key=lambda w: w["x0"]):
+        if cells and w["x0"] - cells[-1][1] < 0.9 * (w["bottom"] - w["top"]):
+            cells[-1][1], cells[-1][2] = w["x1"], f"{cells[-1][2]} {w['text']}"
+        else:
+            cells.append([w["x0"], w["x1"], w["text"]])
+    return [tuple(c) for c in cells]
+
+
+def _pdf_column(left: float, right: float, columns: list[tuple[float, float, str]]) -> int:
+    overlap = [min(right, r) - max(left, x) for x, r, _ in columns]
+    return max(range(len(columns)), key=overlap.__getitem__)
+
+
+def _pdf_wrap(previous: list[str], row: list[str], columns: list[tuple[float, float, str]]) -> None:
+    """Add a wrapped second line to the row above it."""
+    kinds = _match_headers([h for *_, h in columns]) or {}
+    sku, description = kinds.get("sku", [None])[0], kinds.get("description", [None])[0]
+    if description is not None and row[description] and not any(t for n, t in enumerate(row) if n not in (sku, description)):
+        previous[description] = f"{previous[description]} {row[description]}".strip()
+    # A part number continues only after a hyphen. Other text there is a remark such as "TAA".
+    if sku is not None and row[sku] and previous[sku].endswith("-"):
+        previous[sku] += row[sku]
 
 
 def _decode(raw: bytes) -> str:
@@ -102,26 +192,49 @@ def _number(text: str) -> float | None:
     return value if 0 <= value < 1e6 else None
 
 
+def _match_headers(row: list[str]) -> dict[str, list[int]] | None:
+    """Return the columns that could hold each kind of value, best first, or None if this
+    row is not a header."""
+    found: dict[str, list[int]] = {}
+    cells = [c.strip(" *:") for c in row]
+    for kind, patterns in HEADERS.items():
+        hits = [c for p in patterns for c, cell in enumerate(cells) if re.fullmatch(p, cell, re.I)]
+        found[kind] = list(dict.fromkeys(hits))
+    return found if found["description"] and found["qty"] else None
+
+
 def _find_header(rows: list[list[str]]) -> tuple[int, dict[str, int]] | None:
-    best: tuple[int, dict[str, int]] | None = None
-    for index, row in enumerate(rows[:60]):
-        columns: dict[str, int] = {}
-        for kind in HEADERS:
-            for pattern in HEADERS[kind]:
-                hit = next(
-                    (
-                        c
-                        for c, cell in enumerate(row)
-                        if c not in columns.values() and re.fullmatch(pattern, cell.strip(" *:"), re.I)
-                    ),
-                    None,
-                )
-                if hit is not None:
-                    columns[kind] = hit
-                    break
-        if "description" in columns and "qty" in columns and (best is None or len(columns) > len(best[1])):
-            best = (index, columns)
-    return best
+    candidates = [(n, m) for n, row in enumerate(rows[:80]) if (m := _match_headers(row))]
+    if not candidates:
+        return None
+    start, found = max(candidates, key=lambda x: (sum(map(bool, x[1].values())), -x[0]))
+    cells = [c.strip(" *:") for c in rows[start]]
+    optional = {
+        kind: next((c for c, cell in enumerate(cells) if re.fullmatch(p, cell, re.I)), None)
+        for kind, p in OPTIONAL.items()
+    }
+    body = rows[start + 1 :]
+
+    def filled(c: int, among: list[list[str]] = body) -> int:
+        return sum(c < len(r) and bool(r[c]) for r in among)
+
+    columns: dict[str, int] = {}
+    for kind in ("qty", "description", "sku"):
+        options = [c for c in found[kind] if c not in columns.values()]
+        rows_used = body if kind == "qty" else [r for r in body if columns["qty"] < len(r) and r[columns["qty"]]]
+        most = max((filled(c, rows_used) for c in options), default=0)
+        good = [c for c in options if filled(c, rows_used) >= 0.6 * most]
+        if good:
+            columns[kind] = good[0]
+    if "description" not in columns:
+        return None
+    for kind, c in optional.items():
+        if c is not None and c not in columns.values():
+            columns[kind] = c
+    if not {"system", "system_qty"} <= set(columns):
+        columns.pop("system", None)
+        columns.pop("system_qty", None)
+    return start, columns
 
 
 def _columns_by_content(rows: list[list[str]]) -> dict[str, int] | None:
@@ -175,7 +288,8 @@ def read_bom(path: str | Path, index: int, filename: str | None = None) -> Bom:
                     bom.notes.append(f'Sheet "{sheet}": no line items recognized, so it was not checked.')
                 continue
             bom.notes.append(f'Sheet "{sheet}": no header row found. Columns were identified by content.')
-        blank_qty = 0
+        bom.preamble += "\n".join(" ".join(c for c in r if c) for r in rows[: max(start, 0)])
+        blank_qty, section, systems = 0, "", 1.0
         for offset, row in enumerate(rows[start + 1 :], start=start + 2):
 
             def cell(kind: str, row=row, columns=columns) -> str:
@@ -183,6 +297,9 @@ def read_bom(path: str | Path, index: int, filename: str | None = None) -> Bom:
                 return row[c] if c is not None and c < len(row) else ""
 
             description, sku, listed = cell("description"), cell("sku"), _number(cell("qty"))
+            if cell("system") and not description and (count := _number(cell("system_qty"))) is not None:
+                section, systems = f"{offset} {cell('system')}", count
+                continue
             if not (description or sku) or re.match(r"(sub|grand)?\s*-?total\b", description or sku, re.I):
                 continue
             if listed is None:
@@ -190,17 +307,27 @@ def read_bom(path: str | Path, index: int, filename: str | None = None) -> Bom:
                 if not sku or not description or cell("qty"):
                     continue
                 blank_qty += 1
+            number = cell("line")
+            if NUMBERED.fullmatch(number):  # 2.0, 2.1 and 2.1.3 all belong to product 2
+                section = number.split(".")[0]
             bom.items.append(
                 LineItem(
                     id=f"B{index}-L{len(bom.items) + 1}",
                     sheet=sheet,
-                    row=offset,
+                    ref=f"line {number}" if NUMBERED.fullmatch(number) else f"row {offset}",
                     sku=sku,
                     description=description or sku,
                     listed_qty=listed,
                     qty=1 if listed is None else listed,
+                    section=section,
+                    systems=systems,
+                    module=cell("module"),
                     term_months=int(_number(cell("months")) or 0) or None,
                 )
+            )
+        if any(i.sheet == sheet and i.systems != 1 for i in bom.items):
+            bom.notes.append(
+                f'Sheet "{sheet}": lines list quantities for one product, so they were multiplied by the product quantity.'
             )
         if blank_qty:
             bom.notes.append(f'Sheet "{sheet}": {blank_qty} lines have no quantity and were counted as 1.')

@@ -58,6 +58,11 @@ def normal(part: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", part.upper())
 
 
+def part_numbers(item: LineItem) -> list[str]:
+    """Some exports list several part numbers on one line, separated by commas."""
+    return [n for p in re.split(r"[,;]", item.sku) if (n := normal(p))]
+
+
 def squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
@@ -114,7 +119,7 @@ def run(boms: list[Bom], region: str, context: str, sources_dir: Path, claude: C
         by_part.setdefault(normal(r.part_number), []).append(r)
     for item in lines:
         name = vendor_name(item).lower()
-        hits = [r for r in by_part.get(normal(item.sku), []) if item.sku and (not r.vendor or r.vendor.lower() == name)]
+        hits = [r for p in dict.fromkeys(part_numbers(item)) for r in by_part.get(p, []) if (not r.vendor or r.vendor.lower() == name)]
         here = [r for r in hits if covers(r.regions, region)]
         if hits and not here:
             elsewhere.append(item)
@@ -156,7 +161,7 @@ def _read_bulletin(claude: Claude, document: Document, boms: list[Bom], region: 
     for f in answer.findings:
         item, quote = items.get(f.line_id), squash(f.quote)
         # Keep a finding only if the bulletin really says it about this part number.
-        proven = (item and item.sku and quote and quote in body and normal(item.sku) in normal(quote)
+        proven = (item and quote and quote in body and any(p in normal(quote) for p in part_numbers(item))
                   and (not f.replacement or normal(f.replacement) in normal(document.text))
                   and (not f.link or squash(f.link) in body))
         if not proven:

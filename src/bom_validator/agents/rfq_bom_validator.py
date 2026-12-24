@@ -74,7 +74,7 @@ def _with_claude(boms, document, context, term, claude) -> RequirementsReport:
 
 
 def _cite(item) -> str:
-    return f"BOM {item.id[1:].split('-')[0]} row {item.row}: {item.qty_text} x {item.description[:70]}"
+    return f"BOM {item.id[1:].split('-')[0]} {item.ref}: {item.qty_text} x {item.description[:70]}"
 
 
 MODAL = re.compile(r"\b(shall|must|required?|requires|minimum|at least|mandatory|should|needs? to)\b", re.I)

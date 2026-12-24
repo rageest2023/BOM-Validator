@@ -13,6 +13,8 @@ MARKING = re.compile(
     r"proprietary|do not (distribute|forward|copy|share)|not for (external )?distribution|under nda)\b",
     re.I,
 )
+# Page footers often put this beside a company name and page number, so a longer line counts too.
+FOOTER = re.compile(r"\b(confidential (and|&) proprietary|proprietary (and|&) confidential)\b", re.I)
 
 
 def find_marking(document: Document) -> str | None:
@@ -22,7 +24,7 @@ def find_marking(document: Document) -> str | None:
         return f'"{m[0]}" in the file name'
     for where, text in document.sections:
         for line in text.splitlines():
-            if len(line) <= 80 and (m := MARKING.search(line)):
+            if m := (MARKING.search(line) if len(line) <= 80 else FOOTER.search(line) if len(line) <= 160 else None):
                 return f'"{m[0]}" at {where}'
     return None
 

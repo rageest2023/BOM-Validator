@@ -50,18 +50,22 @@ DEVICES = (Category.SERVER, Category.STORAGE, Category.SWITCH)
 class LineItem:
     id: str  # "B1-L7": BOM number and running line number
     sheet: str
-    row: int
+    ref: str  # where the line is in the file: "row 12", or "line 1.1.4" if lines are numbered
     sku: str
     description: str
     listed_qty: float | None
     qty: float = 1
+    section: str = ""  # the product or numbered group the line is in
+    systems: float = 1  # how many of that product are ordered, if the file says so
+    module: str = ""  # the option heading, such as "Rack Rails", if the file has one
     parent: str | None = None  # id of the device line this component sits under
     vendor: str | None = None  # key in vendors.toml
     category: Category = Category.OTHER
     speeds: tuple[str, ...] = ()  # "25GbE", "32Gb FC"
     ports: int | None = None  # ports per adapter, or far-end connections per cable
     copper: bool = False
-    psu_units: int = 1
+    pack: int = 1  # units inside one line, such as "(1+1)" power supplies or "QTY 2" cords
+    response: str | None = None  # "next business day" or "4 hours"
     sed: bool = False
     fips: bool | None = None
     support_level: str | None = None  # basic | standard | premium
@@ -84,6 +88,7 @@ class Bom:
     filename: str
     items: list[LineItem]
     notes: list[str] = field(default_factory=list)  # assumptions and data-quality notes
+    preamble: str = ""  # text above the line items, such as "Federal Government: Yes"
 
     @property
     def label(self) -> str:

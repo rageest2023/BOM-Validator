@@ -7,8 +7,8 @@
 name = "Dell"
 detect = ['\bdell\b', '\bpoweredge\b', '\bpowerstore\b', '\bpowerscale\b', '\bpowerswitch\b', '\bidrac', '\bprosupport\b', '\bprodeploy\b']
 server = ['\bpoweredge\s+(r|c|t|xe|xr|mx|fc)\d{2,4}\w*']
-storage = ['\bpowerstore\s+\d+', '\bpowerscale\s+\w+', '\bpowervault\s+me\w+', '\bpowermax\s+\d+', '\bunity\s*xt\b']
-switch = ['\bpowerswitch\s+\w+']
+storage = ['\bpowerstore\s+\d+', '\bpowerscale\s+[afh]\d+\w*\s*$', '\bpowervault\s+me\w+', '\bpowermax\s+\d+', '\bunity\s*xt\b']
+switch = ['\bpowerswitch\s+\w+', '\b[snz]\d{4}\w*(-on)?\b.*\bswitch\b']
 deployment = ['\bprodeploy\b', '\bbasic deployment\b']
 bmc = 'iDRAC'
 bmc_full = ['\bidrac\d*\W+(enterprise|datacenter)\b']
@@ -16,14 +16,14 @@ bmc_partial = ['\bidrac\d*\W+(basic|core|express)\b']
 bmc_included = false
 bmc_need = "an iDRAC Enterprise or Datacenter license"
 fleet = ['\bopenmanage enterprise\b', '\bome advanced\b']
-storage_mgmt = ['\bpowerstore manager\b', '\bdell aiops\b', '\bcloudiq\b']
+storage_mgmt = ['\bonefs\b.*\b(licen[sc]e|lic)\b', '\bpowerstore manager\b', '\bdell aiops\b', '\bcloudiq\b']
 support_basic = ['\bbasic hardware (support|warranty)\b', '\bbasic support\b']
 support_standard = ['\bprosupport\b(?!\s*plus)', '\bprosupport one\b']
 support_premium = ['\bprosupport\s*plus\b']
 
 [cisco]
 name = "Cisco"
-detect = ['\bcisco\b', '\bucs[ -]?[cbx]?\d', '\bucsc?-', '\bnexus\b', '\bn9k-', '\bintersight\b', '\bsmart net\b', '\bsmartnet\b', '\bcon-']
+detect = ['\bcisco\b', '\bucs[ -]?[cbx]?\d', '\bucsc?-', '\bnexus\b', '\bn9k-', '\bintersight\b', '\bsmart net\b', '\bsmartnet\b', '\bcon-', '\bcatalyst\b', '\bc9k-', '\bc9[2-6]00']
 server = ['\bucs\s+[cbx]\d{3}\w*\s*m\d']
 support_sku = ['^con-']
 storage = []

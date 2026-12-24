@@ -54,7 +54,7 @@ def run(claude: Claude, bom: Bom, quantity_basis: str) -> None:
         if c.term_years:
             item.term_years = c.term_years
         change = f"{before.value} to {c.category.value}" if c.category is not before else f"details of {before.value}"
-        bom.notes.append(f"Claude corrected row {item.row} ({item.description[:60]}): {change}. {c.reason}")
+        bom.notes.append(f"Claude corrected {item.ref} ({item.description[:60]}): {change}. {c.reason}")
     if relink:
         link_parents(bom)
         apply_quantity_basis(bom, quantity_basis)

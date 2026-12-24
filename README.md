@@ -2,7 +2,7 @@
 
 A multi-agent system that helps pre-sales solution architects check a data center bill of materials (BOM) before it goes to a customer. It works with BOMs from Dell, Cisco, HPE, Lenovo, Supermicro and other vendors.
 
-Upload one to ten BOMs and get:
+Upload one to ten BOMs (Excel, CSV or PDF quotes) and get:
 
 - a validation report covering cabling, power, deployment services, self-encrypting drives, rack accessories, licensing and support
 - an internal supply-chain advisory, based on sources that your organization accepts
@@ -101,8 +101,9 @@ Vendor names for services, licenses and support levels are in `src/bom_validator
 
 - Results depend on how clearly the BOM describes each item. The report lists its assumptions and the lines it did not recognize. An architect should review every result before quoting.
 - The checks compare quantities and speeds. They do not confirm that a specific part is compatible with another.
+- Exports that list one product with its options below it are read with the product quantity applied. Check the device counts in the report first, because every other check depends on them.
 - Rack positions in the page and slides are illustrative.
-- Old `.xls` files, scanned PDFs and password-protected files cannot be read.
+- Old `.xls` files, PDFs that are only scanned images, and password-protected files cannot be read.
 
 ## Development
 

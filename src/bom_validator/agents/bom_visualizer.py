@@ -93,19 +93,13 @@ def default_narrative(source: CustomerSafeInput, facts: dict[str, Any]) -> Narra
 
 def build_facts(boms: list[Bom]) -> dict[str, Any]:
     devices, inventory = [], []
-    speeds: dict[str, dict[str, float]] = defaultdict(lambda: {"ports": 0, "links": 0})
     for bom in boms:
         for item in bom.items:
             group = GROUPS.get(item.category, "Other")
             inventory.append({
-                "id": item.id, "bom": bom.index, "row": item.row, "sku": item.sku,
+                "id": item.id, "bom": bom.index, "ref": item.ref, "sku": item.sku,
                 "description": item.description, "qty": item.qty, "group": group,
             })
-            for speed in item.speeds[-1:]:  # group a multi-speed item under its highest speed
-                if item.category in (C.NIC, C.HBA):
-                    speeds[speed]["ports"] += item.qty * (item.ports or 1)
-                elif item.category in (C.CABLE, C.TRANSCEIVER):
-                    speeds[speed]["links"] += item.qty
         for item in bom.of(*DEVICES):
             devices.append({
                 "id": item.id, "bom": bom.index, "name": item.description, "vendor": vendor_name(item) if item.vendor else "",
@@ -116,7 +110,7 @@ def build_facts(boms: list[Bom]) -> dict[str, Any]:
                 ],
             })
     totals = {
-        label: sum(b.total(*cats) for b in boms)
+        label: sum(i.qty * (i.pack if label == "Drives" else 1) for b in boms for i in b.of(*cats))
         for label, cats in (
             ("Servers", (C.SERVER,)), ("Storage systems", (C.STORAGE,)), ("Switches", (C.SWITCH,)),
             ("Drives", (C.DRIVE,)), ("GPUs", (C.GPU,)), ("PDUs", (C.PDU,)),
@@ -127,9 +121,25 @@ def build_facts(boms: list[Bom]) -> dict[str, Any]:
         "totals": {k: v for k, v in totals.items() if v},
         "devices": devices,
         "racks": lay_out_racks(devices),
-        "network": [{"speed": s, **v} for s, v in sorted(speeds.items(), key=lambda kv: _speed_key(kv[0]))],
+        "network": _network(boms),
         "inventory": inventory,
     }
+
+
+def _network(boms: list[Bom]) -> list[dict[str, Any]]:
+    """Adapter ports and links by speed. A link counts with the adapters that can run at its speed."""
+    rows: dict[tuple[tuple[str, ...], bool], dict[str, float]] = defaultdict(lambda: {"ports": 0, "links": 0})
+    items = [i for b in boms for i in b.items if i.speeds]
+    for item in items:
+        if item.category in (C.NIC, C.HBA):
+            rows[item.speeds, item.copper]["ports"] += item.qty * (item.ports or 1)
+    adapters = sorted(rows, key=lambda k: len(k[0]))
+    for item in items:
+        if item.category in (C.CABLE, C.TRANSCEIVER):
+            match = (k for k in adapters if k[1] == item.copper and set(k[0]) & set(item.speeds))
+            rows[next(match, (item.speeds, item.copper))]["links"] += item.qty
+    return [{"speed": "/".join(s) + (" copper (RJ45)" if copper else ""), **v}
+            for (s, copper), v in sorted(rows.items(), key=lambda kv: _speed_key(kv[0][0][0]))]
 
 
 def _speed_key(speed: str) -> tuple[bool, int]:

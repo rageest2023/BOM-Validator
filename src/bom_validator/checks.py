@@ -24,12 +24,12 @@ def _n(value: float) -> str:
 
 
 def _ids(items: list[LineItem]) -> str:
-    shown = ", ".join(f"row {i.row}" for i in items[:6])
+    shown = ", ".join(f"{i.ref}" for i in items[:6])
     return shown + (f" and {len(items) - 6} more" if len(items) > 6 else "")
 
 
 def _names(items: list[LineItem]) -> str:
-    return "; ".join(f"{_n(i.qty)} x {i.description[:70]} (row {i.row})" for i in items[:5]) + (
+    return "; ".join(f"{_n(i.qty)} x {i.description[:70]} ({i.ref})" for i in items[:5]) + (
         f"; and {len(items) - 5} more lines" if len(items) > 5 else ""
     )
 
@@ -48,7 +48,7 @@ def cabling(bom: Bom) -> list[CheckResult]:
     out, by_speed = [], defaultdict(list)
     for a in adapters:
         if a.copper or a.speeds == ("1GbE",):
-            out.append(CheckResult(cat, a.description, PASS, f"RJ45 copper ports need no transceiver (row {a.row})."))
+            out.append(CheckResult(cat, a.description, PASS, f"RJ45 copper ports need no transceiver ({a.ref})."))
         else:
             by_speed[a.speeds].append(a)
     for speeds, group in sorted(by_speed.items()):
@@ -81,24 +81,50 @@ def cabling(bom: Bom) -> list[CheckResult]:
     return out
 
 
+def _stated_supplies(device: LineItem) -> int:
+    m = re.search(r"\b(\d)\s?x\s?psu", device.description, re.I)
+    return int(m[1]) if m else 0
+
+
 def power(bom: Bom) -> list[CheckResult]:
     cat = "2. Power cables"
-    supplies, cords = bom.of(C.POWER_SUPPLY), bom.total(C.POWER_CORD)
-    needed = sum(p.qty * p.psu_units for p in supplies)
-    unknown = [d for d in bom.of(*DEVICES) if not any(c.category is C.POWER_SUPPLY for c in bom.children(d))]
-    if not supplies and not unknown:
+    supplies, spares = bom.of(C.POWER_SUPPLY), []
+    if any(i.section for i in bom.items):  # with product groups, a supply outside any device is a spare
+        spares = [p for p in supplies if p.parent is None]
+        supplies = [p for p in supplies if p.parent]
+    cords = sum(i.qty * i.pack for i in bom.of(C.POWER_CORD))
+    needed = sum(p.qty * p.pack for p in supplies)
+    unknown = []
+    for d in bom.of(*DEVICES):
+        if not any(c.category is C.POWER_SUPPLY for c in bom.children(d)):
+            if stated := _stated_supplies(d):
+                needed += d.qty * stated
+            else:
+                unknown.append(d)
+    if not needed and not unknown:
         return [CheckResult(cat, "Power cords", PASS, "Not applicable: no powered devices in this BOM.")]
-    out = []
+    out, extra = [], f" {_n(sum(p.qty for p in spares))} spare power supplies are not counted." if spares else ""
     if not cords:
         out.append(CheckResult(cat, "Power cords", MISSING,
-                               f"{_n(needed)} power supplies and no power cords or jumper cords in the BOM." if needed
+                               f"{_n(needed)} power supplies and no power cords or jumper cords in the BOM.{extra}" if needed
                                else f"No power cords in the BOM for {_names(unknown)}.",
                                "Add power cords that match the PDU outlets (for example C13 to C14 or C19 to C20)."))
     elif cords < needed:
-        out.append(CheckResult(cat, "Power cords", FLAG, f"{_n(needed)} power supplies but only {_n(cords)} power cords.",
+        out.append(CheckResult(cat, "Power cords", FLAG, f"{_n(needed)} power supplies but only {_n(cords)} power cords.{extra}",
                                f"Add {_n(needed - cords)} power cords so every redundant supply is connected."))
     else:
-        out.append(CheckResult(cat, "Power cords", PASS, f"{_n(cords)} power cords for {_n(needed)} listed power supplies."))
+        if needed and cords >= 2 * needed:
+            extra += " That is at least two per supply, so confirm that every cord type is wanted."
+        out.append(CheckResult(cat, "Power cords", PASS, f"{_n(cords)} power cords for {_n(needed)} listed power supplies.{extra}"))
+    short = []
+    for d in bom.of(*DEVICES):  # a surplus on one device must not hide a shortage on another
+        parts = bom.children(d)
+        have = sum(p.qty * p.pack for p in parts if p.category is C.POWER_CORD)
+        want = sum(p.qty * p.pack for p in parts if p.category is C.POWER_SUPPLY) or d.qty * _stated_supplies(d)
+        if 0 < have < want:
+            short.append(f"{d.description[:60]} ({d.ref}) has {_n(have)} cords for {_n(want)} supplies")
+    if short and cords >= needed:
+        out.append(CheckResult(cat, "Power cords per device", FLAG, f"{'; '.join(short)}.", "Match the cords to each device."))
     if unknown and cords:
         out.append(CheckResult(cat, "Power supply count not stated", FLAG,
                                f"No power supply line under {_names(unknown)}, so its cord count could not be checked.",
@@ -108,8 +134,10 @@ def power(bom: Bom) -> list[CheckResult]:
 
 def deployment(bom: Bom) -> list[CheckResult]:
     cat, services = "3. Deployment services", bom.of(C.DEPLOYMENT)
+    declined = [i for i in bom.of(C.EXCLUDED) if re.search(r"install|deploy", i.description, re.I)]
     if not services:
-        return [CheckResult(cat, "Deployment services", MISSING, "No deployment service is present for any hardware.",
+        stated = f" The BOM states: {_names(declined)}." if declined else ""
+        return [CheckResult(cat, "Deployment services", MISSING, f"No deployment service is present for any hardware.{stated}",
                             "Add installation, configuration or rack integration services from the vendor or a partner.")]
     devices = bom.of(*DEVICES)
     covered = [d for d in devices if any(c.category is C.DEPLOYMENT for c in bom.children(d))]
@@ -123,7 +151,9 @@ def deployment(bom: Bom) -> list[CheckResult]:
 
 def encryption(bom: Bom, context: str) -> list[CheckResult]:
     cat, drives = "4. Self-encrypting drives", bom.of(C.DRIVE)
-    regulated = REGULATED.search(f"{re.sub(r'[_-]', ' ', bom.filename)} {context}")
+    # Quotes may say "Federal Government: Yes" above the line items. Skip answers of "No".
+    stated = " ".join(x for x in bom.preamble.splitlines() if not re.search(r"\bno$", x.strip(), re.I))
+    regulated = REGULATED.search(f"{re.sub(r'[_-]', ' ', bom.filename)} {context} {stated}")
     seds = [d for d in drives if d.sed]
     if seds:
         yes, no, unstated = ([d for d in seds if d.fips is f] for f in (True, False, None))
@@ -137,7 +167,7 @@ def encryption(bom: Bom, context: str) -> list[CheckResult]:
                             f'The context suggests a regulated customer ("{regulated[0]}") and no SEDs were found.',
                             "Ask whether data-at-rest encryption is required, and how it will be provided.")]
     return [CheckResult(cat, "Self-encrypting drives", PASS,
-                        f"{_n(bom.total(C.DRIVE))} drives, none self-encrypting, and no stated encryption requirement."
+                        f"{_n(sum(d.qty * d.pack for d in drives))} drives, none self-encrypting, and no stated encryption requirement."
                         if drives else "Not applicable: no drives in this BOM.")]
 
 
@@ -159,8 +189,10 @@ def rack(bom: Bom) -> list[CheckResult]:
     if rails:
         out.append(
             CheckResult(cat, "Cable management arms", PASS, f"{_n(cmas)} cable management arms for {_n(rails)} rail kits.")
-            if cmas
-            else CheckResult(cat, "Cable management arms", FLAG, "Rails are present but no cable management arm is.",
+            if cmas >= rails
+            else CheckResult(cat, "Cable management arms", FLAG,
+                             f"{_n(cmas)} cable management arms for {_n(rails)} rail kits." if cmas
+                             else "Rails are present but no cable management arm is.",
                              "Add cable management arms, or confirm that they are not needed.")
         )
     excluded = [i for i in bom.of(C.EXCLUDED) if re.search(r"rail|bezel|cable management|cma", i.description, re.I)]
@@ -182,7 +214,7 @@ def licensing(bom: Bom) -> list[CheckResult]:
                                    "Check whether full remote management needs a separate license."))
             continue
         v = vendors()[key]
-        item = f"{v.name} {v.bmc} license"
+        item = f"{v.name} {v.bmc} license".replace(f"{v.name} {v.name}", v.name)
         if v.bmc_included:
             out.append(CheckResult(cat, item, PASS, f"Remote management needs no separate license: {v.bmc_need}."))
             continue
@@ -200,7 +232,8 @@ def licensing(bom: Bom) -> list[CheckResult]:
             out.append(CheckResult(cat, item, MISSING, f"No {v.bmc} license found for {_n(count)} servers.",
                                    f"Add {v.bmc_need} for each server."))
     if sum(s.qty for s in servers) > 1:
-        fleet = bom.of(C.MGMT_LICENSE)
+        fleet = [i for i in bom.of(C.MGMT_LICENSE, C.BMC_LICENSE)
+                 if i.category is C.MGMT_LICENSE or (i.vendor and vendors()[i.vendor].matches("fleet", i.text))]
         out.append(CheckResult(cat, "Multi-server management", PASS, f"Found {_names(fleet)}.") if fleet
                    else CheckResult(cat, "Multi-server management", FLAG,
                                     f"{_n(bom.total(C.SERVER))} servers and no multi-server management license.",
@@ -237,7 +270,7 @@ def support(bom: Bom) -> list[CheckResult]:
         by_vendor[vendor_name(i)].add(i.support_level)
     kinds = {i.id: i.category for i in devices}
     described = "; ".join(
-        f"{kinds[i.parent].value if i.parent in kinds else 'solution'}: {i.support_level or 'level not recognized'} (row {i.row})"
+        f"{kinds[i.parent].value if i.parent in kinds else 'solution'}: {i.support_level or 'level not recognized'} ({i.ref})"
         for i in lines[:8]
     )
     if len(by_vendor) > 1:
@@ -254,8 +287,13 @@ def support(bom: Bom) -> list[CheckResult]:
                                "Align the support level across the solution, or confirm that the difference is intended."))
     else:
         out.append(CheckResult(cat, "Support level", PASS, f"All support lines are at one level. {described}."))
+    responses = {i.response for i in lines if i.response}
+    if len(responses) > 1:
+        out.append(CheckResult(cat, "Support response time", FLAG,
+                               "Response times differ. " + "; ".join(f"{r}: {', '.join(i.ref for i in lines if i.response == r)}" for r in sorted(responses)) + ".",
+                               "Align the response time, or confirm that the difference is intended."))
     terms = {i.term_years for i in lines}
-    listed = ", ".join(f"{t} years" if t else "not stated" for t in sorted(terms, key=lambda t: t or 0))
+    listed = ", ".join((f"{t} year" + "s" * (t > 1)) if t else "not stated" for t in sorted(terms, key=lambda t: t or 0))
     out.append(CheckResult(cat, "Support term", PASS, f"All support lines are for {listed}.")
                if len(terms) == 1 and None not in terms
                else CheckResult(cat, "Support term", FLAG, f"Support terms found: {listed}.",

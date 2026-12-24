@@ -76,9 +76,9 @@ def check_facts(source: CustomerSafeInput, html: str) -> list[Finding]:
     for i in items.values():
         line = shown.get(i.id)
         if line is None:
-            add("critical", i.id, f"BOM row {i.row} is missing from the inventory.")
+            add("critical", i.id, f"BOM {i.ref} is missing from the inventory.")
         elif (line["qty"], line["sku"], line["description"]) != (i.qty, i.sku, i.description):
-            add("critical", i.id, f"BOM row {i.row} does not match the source.")
+            add("critical", i.id, f"BOM {i.ref} does not match the source.")
     if extra := set(shown) - set(items):
         add("critical", "inventory", f"Lines not in the BOM: {', '.join(sorted(extra))}.")
     devices = {d["id"]: d for d in model["devices"]}
