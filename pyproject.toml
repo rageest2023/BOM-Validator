@@ -25,6 +25,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6", "reportlab>=4"]
 
+[project.urls]
+Repository = "https://github.com/rageest2023/BOM-Validator"
+
 [project.scripts]
 bom-validator = "bom_validator.cli:main"
 

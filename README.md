@@ -1,4 +1,6 @@
-# Pre-sales BOM Validator
+# BOM-Validator
+
+Helping Solution Architects ensure BOMs have the necessary components to be implemented.
 
 A multi-agent system that helps pre-sales solution architects check a data center bill of materials (BOM) before it goes to a customer. It works with BOMs from Dell, Cisco, HPE, Lenovo, Supermicro and other vendors.
 
@@ -18,7 +20,10 @@ This is an independent project. It is not affiliated with or endorsed by any ven
 
 You need Python 3.11 or later. Install [LibreOffice](https://www.libreoffice.org/) too if you want the PDF.
 
+Then download the code. If you do not use Git, choose **Code**, then **Download ZIP** on the [repository page](https://github.com/rageest2023/BOM-Validator), unpack it, and start from the second line in that folder.
+
 ```bash
+git clone https://github.com/rageest2023/BOM-Validator.git && cd BOM-Validator
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e .

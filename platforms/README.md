@@ -2,6 +2,8 @@
 
 You can use the validator without installing the code, by giving your AI platform the guidelines. How close you get depends on whether the platform can run Python and make files.
 
+To download a file from the table, open its link and choose the download button on the GitHub page.
+
 | Your platform | File to use | Who does the seven checks |
 | --- | --- | --- |
 | Accepts skills and runs Python, such as Glean | [bom-validator-skill.zip](bom-validator-skill.zip) | The validator program. The platform's model answers the questions that need judgment, and the program verifies the answers. |
