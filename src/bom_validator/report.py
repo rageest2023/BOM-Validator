@@ -20,8 +20,8 @@ def build(r: Result) -> list[Block]:
     counts = {s: sum(c.status is s for cs in r.checks.values() for c in cs) for s in Status}
     out.append(("p", f"{counts[Status.MISSING]} missing and {counts[Status.FLAG]} flagged across {len(r.boms)} "
                      f"BOM{'s' if len(r.boms) > 1 else ''}. This report is internal. Do not send it to the customer."))
-    if not r.used_claude:
-        out.append(("p", "This run used only the fixed rules, not Claude."))
+    out.append(("p", f"The fixed rules did the checks. The language model for this run was {r.llm_name}." if r.llm_name
+                else "This run used only the fixed rules, not a language model."))
     if r.markings:
         out += [("h2", "Restrictive markings found"), ("ul", r.markings),
                 ("p", "Check that you may share information from these files before you send any customer file from this run.")]

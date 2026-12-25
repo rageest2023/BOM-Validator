@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block body %}
 <h1>Pre-sales BOM Validator</h1>
-<p class="hint">This app runs on your computer. It sends file contents to Claude only when the Claude option below is on.</p>
+<p class="hint">This app runs on your computer. It sends file contents to a language model only when that option below is on.</p>
 {% if error %}<section class="error" role="alert">{{ error }}</section>{% endif %}
 <form method="post" action="/runs" enctype="multipart/form-data">
 <section>
@@ -32,10 +32,17 @@
   <p class="hint">Used only to add context to the visualization and the presentation.</p></div>
 </section>
 <section>
-  <h2>Claude</h2>
-  <label class="check"><input type="checkbox" name="claude" value="yes" id="claude" checked> Use Claude for this run</label>
-  <p class="hint">This sends the content of your files to the Claude API and uses your API account. Without it, fixed rules do the validation, and the {{ term }} comparison is a worksheet for you to complete.</p>
-  <div data-needs="claude"><label class="check"><input type="checkbox" name="allow_marked" value="yes"> I may send files marked confidential or restricted to Claude</label></div>
+  <h2>Language model</h2>
+  <label class="check"><input type="checkbox" name="use_llm" value="yes" id="use_llm" checked> Use a language model for this run</label>
+  <p class="hint">This sends the content of your files to the provider you choose and uses your account there. Without it, fixed rules do the validation, and the {{ term }} comparison is a worksheet for you to complete.</p>
+  <div data-needs="use_llm">
+  <label for="provider">Provider</label>
+  <select id="provider" name="provider">{% for key, p in providers.items() %}<option value="{{ key }}" data-key="{{ p.key_variable }}" data-model="{{ p.default_model }}" data-url="{{ p.base_url }}"{% if key == settings.provider %} selected{% endif %}>{{ p.name }}{% if key == "compatible" %} (Ollama, vLLM and others){% endif %}</option>{% endfor %}</select>
+  <label for="model">Model</label><input type="text" id="model" name="model" value="{{ settings.model }}" autocomplete="off">
+  <div id="address"><label for="base_url">Endpoint address</label><input type="text" id="base_url" name="base_url" value="{{ settings.base_url }}" autocomplete="off"></div>
+  <label for="api_key">API key</label><input type="password" id="api_key" name="api_key" autocomplete="off">
+  <p class="hint">The key is used for this run only and is not saved. Leave it empty to use the <code id="variable"></code> environment variable<span id="signin"> or your <code>ant auth login</code> sign-in</span>.</p>
+  <label class="check"><input type="checkbox" name="allow_marked" value="yes"> I may send files marked confidential or restricted to this provider</label></div>
 </section>
 <button type="submit">Validate</button>
 </form>
@@ -44,5 +51,18 @@ for (const box of document.querySelectorAll("[data-needs]")) {
   const on = document.getElementById(box.dataset.needs), update = () => { box.hidden = !on.checked; };
   on.addEventListener("change", update); update();
 }
+const field = id => document.getElementById(id), provider = field("provider");
+const show = () => {
+  const key = provider.value, chosen = provider.selectedOptions[0].dataset;
+  field("model").placeholder = chosen.model || (key === "azure" ? "Name of your deployment" : key === "compatible" ? "Model name on your server" : "Model name from your provider");
+  field("model").required = !chosen.model && field("use_llm").checked;
+  field("address").hidden = !["azure", "compatible"].includes(key);
+  field("base_url").required = !field("address").hidden && field("use_llm").checked;
+  field("base_url").placeholder = key === "azure" ? "https://my-resource.openai.azure.com" : "http://localhost:11434/v1";
+  field("variable").textContent = chosen.key;
+  field("signin").hidden = key !== "claude";
+};
+provider.addEventListener("change", () => { field("model").value = field("base_url").value = field("api_key").value = ""; show(); });
+field("use_llm").addEventListener("change", show); show();
 </script>
 {% endblock %}

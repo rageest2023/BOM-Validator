@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 import tempfile
 import threading
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from flask import Flask, abort, redirect, render_template, request, send_from_di
 from werkzeug.utils import secure_filename
 
 from .config import Settings
-from .llm import AgentError, Claude
+from .llm import PROVIDERS, AgentError, connect
 from .orchestrator import MAX_BOMS, MAX_SUPPORTING, NoReadableBom, Request, Upload, run
 
 FILES = {  # the only files the app serves: name -> (folder, label)
@@ -40,9 +41,13 @@ def create_app(settings: Settings, output: Path) -> Flask:
         if request.method == "POST" and origin and origin != request.host_url.rstrip("/"):
             abort(403)
 
+    def page(error: str = "") -> str:
+        return render_template("form.html", term=settings.requirements_term, boms=MAX_BOMS, supporting=MAX_SUPPORTING,
+                               error=error, providers=PROVIDERS, settings=settings)
+
     @app.get("/")
     def form():
-        return render_template("form.html", term=settings.requirements_term, boms=MAX_BOMS, supporting=MAX_SUPPORTING, error="")
+        return page()
 
     @app.post("/runs")
     def start():
@@ -64,7 +69,7 @@ def create_app(settings: Settings, output: Path) -> Flask:
                  else f"Choose the {settings.requirements_term} file, or turn the comparison off." if yes("compare") and not needs else "")
         if error:
             _delete(uploads)
-            return render_template("form.html", term=settings.requirements_term, boms=MAX_BOMS, supporting=MAX_SUPPORTING, error=error), 400
+            return page(error), 400
         job = Request(
             boms=boms, region=region, context=request.form.get("context", "").strip(), requirements=needs, compare=yes("compare"),
             visualize=yes("visualize"), present=yes("visualize") and yes("present"),
@@ -72,12 +77,16 @@ def create_app(settings: Settings, output: Path) -> Flask:
         )
         key = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
         state = runs[key] = {"step": "Starting", "done": False, "error": "", "result": None}
-        offline = not yes("claude")
+        offline = not yes("use_llm")
+        text = lambda name: request.form.get(name, "").strip()  # noqa: E731
+        chosen = replace(settings, provider=text("provider") or settings.provider, model=text("model"), base_url=text("base_url"),
+                         effort=settings.effort if text("provider") in ("", settings.provider) else "")
+        api_key = text("api_key")  # used for this run only: it is not saved, logged or shown again
 
         def work():
             try:
-                claude = None if offline else Claude(settings)
-                state["result"] = run(job, settings, output / key, claude, lambda step: state.update(step=step))
+                llm = None if offline else connect(chosen, api_key)
+                state["result"] = run(job, settings, output / key, llm, lambda step: state.update(step=step))
             except (AgentError, NoReadableBom, ValueError) as exc:
                 state["error"] = str(exc)
             except Exception as exc:

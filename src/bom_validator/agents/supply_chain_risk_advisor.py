@@ -1,7 +1,7 @@
 """Supply Chain Risk Advisor: internal advisory from your organization's accepted sources.
 
-It reports only what a source states about a part number that is in the BOM. Claude, when
-enabled, reads prose bulletins, and code then confirms each finding against the bulletin.
+It reports only what a source states about a part number that is in the BOM. A language model,
+when enabled, reads prose bulletins, and code then confirms each finding against the bulletin.
 """
 
 from __future__ import annotations
@@ -11,13 +11,12 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel
-
 from ..classify import vendor_name
 from ..config import prompt
-from ..llm import AgentError, Claude, bom_data, document_data
+from ..llm import LLM, AgentError, bom_data, document_data
 from ..models import Bom, Document, LineItem, SupplyAdvisory, SupplyFinding
 from ..readers import UnreadableFile, read_document
+from ..schema import BaseModel
 
 DISCLAIMER = (
     "Internal use only. These findings are time-sensitive. Confirm every item in the vendor's quoting "
@@ -100,7 +99,7 @@ def covers(regions: str, region: str) -> bool:
     return squash(region) in listed or bool(listed & {"global", "worldwide", "all regions"})
 
 
-def run(boms: list[Bom], region: str, context: str, sources_dir: Path, claude: Claude | None = None) -> SupplyAdvisory:
+def run(boms: list[Bom], region: str, context: str, sources_dir: Path, llm: LLM | None = None) -> SupplyAdvisory:
     lines = [i for b in boms for i in b.items]
     advisory = SupplyAdvisory("blocked", region.strip(), total=len(lines))
     if squash(region) in TOO_BROAD:
@@ -129,11 +128,11 @@ def run(boms: list[Bom], region: str, context: str, sources_dir: Path, claude: C
                                                    r.publication, r.published, r.link, r.note))
     if elsewhere:
         advisory.gaps.append(f"Sources cover {len(elsewhere)} more lines, but not for {region}.")
-    if documents and claude:
+    if documents and llm:
         for document in documents:
-            _read_bulletin(claude, document, boms, region, context, advisory, assessed)
+            _read_bulletin(llm, document, boms, region, context, advisory, assessed)
     elif documents:
-        advisory.gaps.append(f"{len(documents)} prose bulletins were not read because Claude is off: "
+        advisory.gaps.append(f"{len(documents)} prose bulletins were not read because no language model was used: "
                              f"{', '.join(d.filename for d in documents)}.")
 
     advisory.assessed = len(assessed)
@@ -147,10 +146,10 @@ def run(boms: list[Bom], region: str, context: str, sources_dir: Path, claude: C
     return advisory
 
 
-def _read_bulletin(claude: Claude, document: Document, boms: list[Bom], region: str, context: str,
+def _read_bulletin(llm: LLM, document: Document, boms: list[Bom], region: str, context: str,
                    advisory: SupplyAdvisory, assessed: set[str]) -> None:
     try:
-        answer = claude.ask("Supply Chain Risk Advisor", prompt("supply_chain_risk_advisor"), {
+        answer = llm.ask("Supply Chain Risk Advisor", prompt("supply_chain_risk_advisor"), {
             "deployment_region": region, "solution_context": context,
             "boms": [bom_data(b) for b in boms], "source": document_data(document),
         }, Extraction)

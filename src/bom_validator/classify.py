@@ -1,6 +1,6 @@
 """Assign a vendor, a category and attributes to every BOM line with fixed rules.
 
-The same BOM always gives the same result. When Claude is enabled, it may propose
+The same BOM always gives the same result. When a language model is enabled, it may propose
 corrections (see agents/line_reviewer.py), and each correction is listed in the report.
 """
 

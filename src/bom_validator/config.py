@@ -20,8 +20,10 @@ class Settings:
     quantity_basis: str = "total"
     sources_dir: Path = Path("sources")
     pptx_template: str = ""
-    model: str = "claude-opus-5-6"
-    effort: str = "medium"
+    provider: str = "claude"
+    model: str = ""
+    base_url: str = ""
+    effort: str = ""
     max_tokens: int = 64000
 
     @classmethod
@@ -30,8 +32,10 @@ class Settings:
         base = Path.cwd()
         if path:
             override = tomllib.loads(Path(path).read_text("utf-8"))
-            raw = {**raw, **override, "claude": {**raw["claude"], **override.get("claude", {})}}
+            raw = {**raw, **override, "llm": {**raw["llm"], **override.get("llm", {})}}
             base = Path(path).resolve().parent
+        if "api_key" in raw["llm"]:
+            raise ValueError("do not put a key in the settings file. Use the form or an environment variable")
         if raw["quantity_basis"] not in ("total", "per_system"):
             raise ValueError('quantity_basis must be "total" or "per_system"')
         template = raw["pptx_template"]
@@ -40,7 +44,7 @@ class Settings:
             quantity_basis=raw["quantity_basis"],
             sources_dir=base / raw["sources_dir"],
             pptx_template=str(base / template) if template else "",
-            **raw["claude"],
+            **raw["llm"],
         )
 
 

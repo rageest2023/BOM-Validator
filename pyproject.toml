@@ -13,6 +13,7 @@ license-files = ["LICENSE"]
 dependencies = [
   "anthropic>=2.25,<3",
   "flask>=3.0",
+  "openai>=3,<4",
   "openpyxl>=3.1",
   "pdfplumber>=0.11",
   "pydantic>=2.7",

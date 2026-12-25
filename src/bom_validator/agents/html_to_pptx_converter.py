@@ -1,6 +1,6 @@
 """HTML to PPTX Converter: turns the approved page into a PowerPoint file and a PDF.
 
-All content comes from the data inside the approved HTML. Claude writes only slide titles
+All content comes from the data inside the approved HTML. A language model writes only slide titles
 and takeaways. Any that fail the BOM QA text rules are replaced with fixed wording.
 """
 
@@ -17,11 +17,11 @@ from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Emu, Inches, Pt
-from pydantic import BaseModel
 
 from ..config import prompt
-from ..llm import AgentError, Claude, document_data
+from ..llm import LLM, AgentError, document_data
 from ..models import CustomerSafeInput
+from ..schema import BaseModel
 from . import bom_visualizer as viz
 from .bom_qa import check_text, known_numbers
 
@@ -42,13 +42,13 @@ class DeckText(BaseModel):
 
 
 def run(html: str, source: CustomerSafeInput, folder: Path, template: str = "",
-        claude: Claude | None = None) -> tuple[Path, Path | None, list[str]]:
+        llm: LLM | None = None) -> tuple[Path, Path | None, list[str]]:
     """Return (pptx path, pdf path or None, notes)."""
     model = viz.extract(html)
     notes: list[str] = []
     text = _default_text(model)
-    if claude:
-        notes += _write_text(claude, model, source, text)
+    if llm:
+        notes += _write_text(llm, model, source, text)
     pptx = folder / "customer-presentation.pptx"
     _Deck(model, text, template).build().save(str(pptx))
     pdf = to_pdf(pptx)
@@ -69,10 +69,10 @@ def _default_text(model: dict[str, Any]) -> dict[str, tuple[str, str]]:
     return text
 
 
-def _write_text(claude: Claude, model: dict, source: CustomerSafeInput, text: dict) -> list[str]:
+def _write_text(llm: LLM, model: dict, source: CustomerSafeInput, text: dict) -> list[str]:
     page = {k: v for k, v in model.items() if k != "racks"}
     try:
-        answer = claude.ask("HTML to PPTX Converter", prompt("html_to_pptx_converter"), {
+        answer = llm.ask("HTML to PPTX Converter", prompt("html_to_pptx_converter"), {
             "slides": list(text), "page": page, "solution_context": source.context,
             "supporting_documents": [document_data(d) for d in source.supporting],
         }, DeckText)

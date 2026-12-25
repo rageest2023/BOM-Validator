@@ -1,6 +1,6 @@
 """BOM Visualizer: builds the interactive HTML digital twin.
 
-Every quantity, model and specification is copied from the BOM by code. Claude writes only
+Every quantity, model and specification is copied from the BOM by code. A language model writes only
 the title, summary, highlights and device roles, and BOM QA checks those words.
 """
 
@@ -11,13 +11,12 @@ from collections import defaultdict
 from importlib import resources
 from typing import Any
 
-from pydantic import BaseModel
-
 from ..classify import vendor_name
 from ..config import prompt
-from ..llm import Claude, bom_data, document_data
+from ..llm import LLM, bom_data, document_data
 from ..models import DEVICES, Bom, Category, CustomerSafeInput, Finding
 from ..models import Category as C
+from ..schema import BaseModel
 
 RACK_UNITS = 42
 GROUPS = {
@@ -49,10 +48,10 @@ class Narrative(BaseModel):
     device_roles: list[Role]
 
 
-def run(source: CustomerSafeInput, claude: Claude | None = None,
+def run(source: CustomerSafeInput, llm: LLM | None = None,
         previous_html: str | None = None, remediation: list[Finding] | None = None) -> str:
     facts = build_facts(source.boms)
-    if claude:
+    if llm:
         data: dict[str, Any] = {
             "solution_context": source.context,
             "boms": [bom_data(b) for b in source.boms],
@@ -61,7 +60,7 @@ def run(source: CustomerSafeInput, claude: Claude | None = None,
         if previous_html and remediation:
             data["previous_text"] = narrative_of(extract(previous_html))
             data["fix_these_findings"] = [f.model_dump() for f in remediation]
-        text = claude.ask("BOM Visualizer", prompt("bom_visualizer"), data, Narrative)
+        text = llm.ask("BOM Visualizer", prompt("bom_visualizer"), data, Narrative)
     else:
         text = default_narrative(source, facts)
     roles = {r.line_id: r.role for r in text.device_roles}

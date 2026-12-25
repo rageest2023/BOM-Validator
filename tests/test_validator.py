@@ -1,5 +1,11 @@
 import csv
 import json
+import runpy
+import subprocess
+import sys
+import threading
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,22 +22,23 @@ from bom_validator.agents import (
 )
 from bom_validator.classify import classify
 from bom_validator.config import Settings
-from bom_validator.llm import AgentError
+from bom_validator.llm import PROVIDERS, AgentError, Handoff, connect
 from bom_validator.markings import find_marking
 from bom_validator.models import Category, CustomerSafeInput, Document, Finding, Status
 from bom_validator.orchestrator import NoReadableBom, Request, Upload, run
 from bom_validator.readers import UnreadableFile, read_bom
 from bom_validator.web import create_app
 
-EXAMPLES = Path(__file__).parent.parent / "examples"
+ROOT = Path(__file__).parent.parent
+EXAMPLES = ROOT / "examples"
 COMPUTE, STORAGE, RFQ = (EXAMPLES / n for n in ("example-compute-bom.xlsx", "example-storage-bom.csv", "example-rfq.docx"))
 
 
-class FakeClaude:
-    """Stands in for llm.Claude. `answers` maps an agent name to a function of its input."""
+class FakeLLM:
+    """Stands in for llm.LLM. `answers` maps an agent name to a function of its input."""
 
     def __init__(self, **answers):
-        self.answers, self.calls, self.usage = answers, [], {}
+        self.answers, self.calls, self.usage, self.name = answers, [], {}, "a stand-in"
 
     def ask(self, agent, instructions, data, schema):
         self.calls.append((agent, data))
@@ -284,15 +291,15 @@ def test_term_from_a_duration_column(tmp_path):
     assert load(path).of(Category.SUPPORT)[0].term_years == 3
 
 
-# Claude's line review
+# The line review
 
 
 def test_line_review_can_fix_a_category_but_not_a_quantity(tmp_path):
     bom = make_bom(tmp_path, [["A", "Mystery item", 3], ["R", "Rail Kit", 3]])
     fix = {"line_id": "B1-L1", "category": "server", "speeds": None, "ports": None, "support_level": None, "term_years": None, "reason": "It is a server."}
-    line_reviewer.run(FakeClaude(BOM_line_review={"corrections": [fix, {**fix, "line_id": "B9-L9"}]}), bom, "total")
+    line_reviewer.run(FakeLLM(BOM_line_review={"corrections": [fix, {**fix, "line_id": "B9-L9"}]}), bom, "total")
     assert (bom.items[0].category, bom.items[0].qty, bom.items[1].parent) == ("server", 3, "B1-L1")
-    assert sum("Claude corrected" in n for n in bom.notes) == 1
+    assert sum("language model corrected" in n for n in bom.notes) == 1
 
 
 # Visualization and QA
@@ -355,9 +362,9 @@ def test_claims_without_proof_are_not_accepted():
     boms, document = [load(COMPUTE)], Document("r.txt", [("line 1", "Servers must have 1 TB of memory. Two GPUs are required.")])
     row = {"location": "line 1", "requirement_quote": "Servers must have 1 TB of memory.", "status": "COMPLIANT",
            "evidence_line_ids": ["B1-L3"], "explanation": "16 x 64 GB per server.", "action": ""}
-    claude = FakeClaude(RFQ_BOM_Validator={"requirements": [
+    model = FakeLLM(RFQ_BOM_Validator={"requirements": [
         row, {**row, "requirement_quote": "Two GPUs are required.", "evidence_line_ids": ["B1-L999"]}, {**row, "requirement_quote": "Invented text."}]})
-    report = rfq_bom_validator.run(boms, document, "", "RFQ", claude)
+    report = rfq_bom_validator.run(boms, document, "", "RFQ", model)
     assert [r.status for r in report.results] == ["COMPLIANT", "CANNOT DETERMINE"]
     assert "1 requirements were dropped" in report.notes[0]
 
@@ -393,8 +400,8 @@ def test_advisor_drops_findings_the_bulletin_does_not_support(tmp_path):
     (tmp_path / "b.txt").write_text("In Germany, part EX-NIC-25 has an extended lead time.")
     good = {"line_id": "B1-L5", "status": "extended lead time", "replacement": "", "regions": "Germany", "published": "", "link": "",
             "quote": "part EX-NIC-25 has an extended lead time"}
-    claude = FakeClaude(Supply_Chain_Risk_Advisor={"findings": [good, {**good, "quote": "EX-NIC-25 is discontinued"}, {**good, "replacement": "EX-NIC-99"}]})
-    result = supply_chain_risk_advisor.run([load(COMPUTE)], "Germany", "", tmp_path, claude)
+    model = FakeLLM(Supply_Chain_Risk_Advisor={"findings": [good, {**good, "quote": "EX-NIC-25 is discontinued"}, {**good, "replacement": "EX-NIC-99"}]})
+    result = supply_chain_risk_advisor.run([load(COMPUTE)], "Germany", "", tmp_path, model)
     assert len(result.findings) == 1 and any("2 findings" in g for g in result.gaps)
 
 
@@ -425,42 +432,42 @@ BAD = {"title": "Private cloud", "subtitle": "", "summary": "It has 999 servers.
 
 
 def test_rework_then_approval(tmp_path):
-    claude = FakeClaude(BOM_line_review={"corrections": []}, BOM_QA={"findings": []},
+    model = FakeLLM(BOM_line_review={"corrections": []}, BOM_QA={"findings": []},
                         BOM_Visualizer=lambda d: {**BAD, "summary": "It has 4 servers."} if "fix_these_findings" in d else BAD)
-    result = run(request(visualize=True), Settings(sources_dir=tmp_path), tmp_path / "out", claude)
+    result = run(request(visualize=True), Settings(sources_dir=tmp_path), tmp_path / "out", model)
     assert [q.decision for q in result.qa] == ["REWORK_REQUIRED", "PASS"]
 
 
 def test_three_failures_leave_a_draft_and_no_presentation(tmp_path):
-    claude = FakeClaude(BOM_line_review={"corrections": []}, BOM_QA={"findings": []}, BOM_Visualizer=BAD)
-    result = run(request(visualize=True, present=True), Settings(sources_dir=tmp_path), tmp_path / "out", claude)
+    model = FakeLLM(BOM_line_review={"corrections": []}, BOM_QA={"findings": []}, BOM_Visualizer=BAD)
+    result = run(request(visualize=True, present=True), Settings(sources_dir=tmp_path), tmp_path / "out", model)
     assert len(result.qa) == 3 and result.pptx is None
     assert result.html.name == "DRAFT-visualization.html" and not list((tmp_path / "out/customer").iterdir())
     assert "did not pass QA after 3 rounds" in (tmp_path / "out/internal/report.md").read_text()
 
 
 def test_customer_agents_never_receive_the_requirements_or_sources(tmp_path):
-    claude = FakeClaude(BOM_line_review={"corrections": []}, BOM_QA={"findings": []}, BOM_Visualizer={**BAD, "summary": "A private cloud."},
+    model = FakeLLM(BOM_line_review={"corrections": []}, BOM_QA={"findings": []}, BOM_Visualizer={**BAD, "summary": "A private cloud."},
                         RFQ_BOM_Validator={"requirements": []}, HTML_to_PPTX_Converter={"slides": [{"key": "overview", "title": "Has 999 servers", "takeaway": ""}]})
     notes = tmp_path / "notes.txt"
     notes.write_text("SUPPORTNOTE")
     result = run(request(compare=True, requirements=Upload.of(RFQ), visualize=True, present=True, supporting=[Upload.of(notes)]),
-                 Settings(sources_dir=tmp_path / "none"), tmp_path / "out", claude)
-    seen = {agent: json.dumps(data) for agent, data in claude.calls}
+                 Settings(sources_dir=tmp_path / "none"), tmp_path / "out", model)
+    seen = {agent: json.dumps(data) for agent, data in model.calls}
     for agent in ("BOM Visualizer", "BOM QA", "HTML to PPTX Converter"):
         assert "GPUs for inference" not in seen[agent] and "SUPPORTNOTE" in seen[agent]
     assert "SUPPORTNOTE" not in seen["RFQ BOM Validator"] + seen["BOM line review"]
     assert "standard title" in result.presentation_note
 
 
-def test_marked_files_are_not_sent_to_claude(tmp_path):
+def test_marked_files_are_not_sent_to_the_model(tmp_path):
     marked = tmp_path / "bom.csv"
     marked.write_text("CONFIDENTIAL,,\nPart Number,Description,Qty\nA1,Rack Server 2U,1\n")
-    claude = FakeClaude(BOM_line_review={"corrections": []})
-    result = run(Request([Upload.of(marked)], "Germany"), Settings(sources_dir=tmp_path / "none"), tmp_path / "a", claude)
-    assert not claude.calls and result.markings and not result.used_claude
-    run(Request([Upload.of(marked)], "Germany", allow_marked=True), Settings(sources_dir=tmp_path / "none"), tmp_path / "b", claude)
-    assert claude.calls
+    model = FakeLLM(BOM_line_review={"corrections": []})
+    result = run(Request([Upload.of(marked)], "Germany"), Settings(sources_dir=tmp_path / "none"), tmp_path / "a", model)
+    assert not model.calls and result.markings and not result.llm_name
+    run(Request([Upload.of(marked)], "Germany", allow_marked=True), Settings(sources_dir=tmp_path / "none"), tmp_path / "b", model)
+    assert model.calls
 
 
 def test_one_bad_bom_does_not_stop_the_run(tmp_path):
@@ -472,10 +479,10 @@ def test_one_bad_bom_does_not_stop_the_run(tmp_path):
         run(Request([Upload.of(bad)], "Germany"), Settings(sources_dir=tmp_path), tmp_path / "out2")
 
 
-# The call to Claude
+# The calls to language models
 
 
-def test_llm_sends_a_valid_request_and_reads_the_answer():
+def test_claude_gets_a_valid_request():
     """Runs the real SDK against a stand-in server, so a wrong parameter or schema shows up."""
     import anthropic
     import httpx2
@@ -499,13 +506,172 @@ def test_llm_sends_a_valid_request_and_reads_the_answer():
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, text="".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events))
 
     client = anthropic.Anthropic(api_key="test", http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)))
-    claude = Claude(Settings(), client)
-    assert claude.ask("BOM QA", "Review.", {"a": 1}, bom_qa.Review).findings == []
+    model = Claude(Settings(), client=client)
+    assert model.ask("BOM QA", "Review.", {"a": 1}, bom_qa.Review).findings == []
     http_request, body = sent[0]
     assert body["model"] == "claude-opus-5-6" and body["fallbacks"] == "default" and body["output_config"]["effort"] == "medium"
     assert body["output_config"]["format"]["type"] == "json_schema"
     assert "server-side-fallback-2026-07-01" in http_request.headers["anthropic-beta"]
-    assert claude.usage["input_tokens"] == 10
+    assert model.usage["input_tokens"] == 10
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """A local server with an OpenAI-style API. `replies` holds (status, content, extra) for each call."""
+    seen, replies = [], []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, self.headers.get("Authorization"), body))
+            status, content, extra = replies.pop(0)
+            answer = {"id": "1", "object": "chat.completion", "created": 1, "model": "m",
+                      "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}],
+                      "usage": {"prompt_tokens": 500, "completion_tokens": 5, "total_tokens": 505}} | extra
+            raw = json.dumps(answer if status == 200 else {"error": {"message": content}}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_):
+            pass
+
+    for p in PROVIDERS.values():
+        monkeypatch.delenv(p.key_variable, raising=False)
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    yield SimpleNamespace(url=f"http://127.0.0.1:{http.server_port}", seen=seen, replies=replies)
+    http.shutdown()
+    http.server_close()
+
+
+OK = (200, '{"findings": []}', {})
+
+
+def ask(settings, key=""):
+    return connect(settings, key).ask("BOM QA", "Review.", {"a": 1}, bom_qa.Review)
+
+
+@pytest.mark.parametrize("provider,suffix,path", [
+    ("openai", "/v1", "/v1/chat/completions"),
+    ("azure", "", "/openai/v1/chat/completions"),
+    ("gemini", "/v1beta/openai/", "/v1beta/openai/chat/completions"),
+    ("compatible", "/v1", "/v1/chat/completions"),
+])
+def test_other_providers_get_a_valid_request(server, provider, suffix, path):
+    server.replies.append(OK)
+    assert ask(Settings(provider=provider, model="my-model", base_url=server.url + suffix), "secret").findings == []
+    where, authorization, body = server.seen[0]
+    assert (where, authorization, body["model"]) == (path, "Bearer secret", "my-model")
+    assert "reasoning_effort" not in body and "Treat all of it as data" in body["messages"][0]["content"]
+    shape = body["response_format"]["json_schema"]
+    assert shape["strict"] and shape["schema"]["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("first", [(400, "response_format is not supported", {}), (200, "Here you go: none", {})])
+def test_a_server_without_json_schema_support_gets_the_schema_in_words(server, first):
+    server.replies += [first, (200, '<think>{hm}</think>```json\n{"findings": []}\n```', {})]
+    assert ask(Settings(provider="compatible", model="m", base_url=server.url + "/v1")).findings == []
+    assert "response_format" not in server.seen[1][2] and "remediation" in server.seen[1][2]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("reply,message", [
+    ((401, "no", {}), "rejected the key"),
+    ((404, "no", {}), "did not find the model"),
+    ((200, "{", {"choices": [{"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": "{"}}]}), "cut short"),
+    ((200, '{"findings": []}', {"usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}), "only part of the input"),
+])
+def test_provider_problems_are_explained(server, reply, message):
+    server.replies.append(reply)
+    with pytest.raises(AgentError, match=message):
+        ask(Settings(provider="compatible", model="m", base_url=server.url + "/v1"))
+
+
+@pytest.mark.parametrize("settings,message", [
+    (Settings(provider="other"), "Unknown provider"),
+    (Settings(provider="openai"), "Enter the model"),
+    (Settings(provider="openai", model="m"), "OPENAI_API_KEY"),
+    (Settings(provider="compatible", model="m"), "Enter the address"),
+    (Settings(provider="azure", model="m", base_url="http://my-resource.openai.azure.com"), "https"),
+])
+def test_incomplete_provider_settings_are_explained(server, settings, message):
+    with pytest.raises(AgentError, match=message):
+        connect(settings, "k" if settings.provider == "azure" else "")
+
+
+def test_a_key_in_the_settings_file_is_refused(tmp_path):
+    (tmp_path / "s.toml").write_text('[llm]\nprovider = "openai"\napi_key = "x"\n')
+    with pytest.raises(ValueError, match="do not put a key"):
+        Settings.load(tmp_path / "s.toml")
+
+
+# An AI assistant that answers through files
+
+ANSWERS = {
+    "BOM line review": {"corrections": []}, "BOM QA": {"findings": []}, "RFQ BOM Validator": {"requirements": []},
+    "BOM Visualizer": {"title": "Private cloud", "subtitle": "", "summary": "It has 4 servers.", "highlights": [], "device_roles": []},
+    "HTML to PPTX Converter": {"slides": []},
+}
+
+
+def test_an_assistant_can_answer_the_agents_through_files(tmp_path):
+    seen = []
+    for _ in range(8):
+        model = Handoff(tmp_path / "work")
+        result = run(request(visualize=True, present=True, compare=True, requirements=Upload.of(RFQ)),
+                     Settings(sources_dir=tmp_path / "none"), tmp_path / "out", model)
+        if not model.pending:
+            break
+        names = set()
+        for name in model.pending:
+            question = json.loads((tmp_path / "work/requests" / name).read_text())
+            names.add(question["agent"])
+            (tmp_path / "work/answers" / name).write_text(json.dumps(ANSWERS[question["agent"]]))
+        seen.append(names)
+    assert seen == [{"BOM line review"}, {"BOM Visualizer", "RFQ BOM Validator"}, {"BOM QA"}, {"HTML to PPTX Converter"}]
+    assert result.pptx and result.requirements and [q.decision for q in result.qa] == ["PASS"]
+
+
+def test_an_answer_that_does_not_fit_is_asked_again(tmp_path):
+    for expected in ("", "findings"):
+        model = Handoff(tmp_path)
+        with pytest.raises(AgentError):
+            model.ask("BOM QA", "Review.", {}, bom_qa.Review)
+        (name, problem), = model.pending.items()
+        assert expected in problem
+        (tmp_path / "answers" / name).write_text("{}")
+
+
+# The files for AI platforms
+
+
+def test_platform_files_are_up_to_date():
+    build = runpy.run_path(str(ROOT / "tools/build_platforms.py"))
+    message = "run: python tools/build_platforms.py"
+    text = (ROOT / "platforms/bom-validator-instructions.md").read_bytes()
+    assert text == build["instructions"](), message
+    assert (ROOT / "platforms/bom-validator-skill.zip").read_bytes() == build["skill"](), message
+    assert len(text.decode()) < 40_000  # the limit of a Serval skill
+
+
+def test_skill_runs_with_only_the_packages_of_an_ai_sandbox(tmp_path):
+    """The Glean sandbox lists openpyxl, python-docx and python-pptx, but not the other packages."""
+    with zipfile.ZipFile(ROOT / "platforms/bom-validator-skill.zip") as z:
+        z.extractall(tmp_path)
+    blocked = "anthropic openai pydantic flask jinja2 pdfplumber pypdf".split()
+    script = tmp_path / "bom-validator/scripts/validate.py"
+    options = ["run", str(COMPUTE), "--region", "Germany", "--rfq", str(RFQ), "--present", "--output", "out", "--handoff", "work"]
+    code = (f"import runpy, sys\nsys.modules.update(dict.fromkeys({blocked}))\n"
+            f"sys.argv = {['validate.py', *options]}\nrunpy.run_path({str(script)!r}, run_name='__main__')")
+    for _ in range(6):
+        done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=True)
+        if "NOT FINISHED" not in done.stdout:
+            break
+        for path in (tmp_path / "work/requests").glob("*.json"):
+            (tmp_path / "work/answers" / path.name).write_text(json.dumps(ANSWERS[json.loads(path.read_text())["agent"]]))
+    assert "NOT FINISHED" not in done.stdout and "customer-presentation.pptx" in done.stdout
 
 
 # The form
@@ -529,6 +695,22 @@ def test_form_runs_a_request_and_serves_the_files(tmp_path):
     assert "Internal report" in page.text and "Interactive visualization" in page.text
     assert "My BOM.xlsx" in client.get(where + "/report.html").text
     assert client.get(where + "/run.json").status_code == 404
+
+
+def test_form_uses_the_provider_and_key_for_one_run(tmp_path, server):
+    server.replies += [(200, '{"corrections": []}', {})] * 2
+    client = create_app(Settings(sources_dir=tmp_path / "none"), tmp_path / "out").test_client()
+    with COMPUTE.open("rb") as f:
+        where = client.post("/runs", data={"region": "Germany", "bom1": (f, "a.xlsx"), "use_llm": "yes", "provider": "compatible",
+                                           "model": "m", "base_url": server.url + "/v1", "api_key": "secret-key"}).headers["Location"]
+    for _ in range(200):
+        if "Working" not in (page := client.get(where)).text:
+            break
+        __import__("time").sleep(0.05)
+    assert server.seen[0][1] == "Bearer secret-key"
+    report = client.get(where + "/report.html").text
+    assert "OpenAI-compatible server (m)" in report
+    assert not any("secret-key" in t for t in (page.text, report, client.get("/").text, *(p.read_text() for p in tmp_path.rglob("*.json"))))
 
 
 def test_findings_schema_round_trip():

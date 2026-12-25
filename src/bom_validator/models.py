@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from pydantic import BaseModel
+from .schema import BaseModel
 
 
 class Status(StrEnum):

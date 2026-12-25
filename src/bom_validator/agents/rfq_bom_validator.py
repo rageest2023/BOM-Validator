@@ -1,7 +1,7 @@
 """RFQ BOM Validator: compares all BOMs, as one solution, with the customer's requirements.
 
-Claude finds and assesses the requirements. Code then confirms that each requirement is
-quoted from the file and that each piece of evidence is a real BOM line. Without Claude,
+A language model finds and assesses the requirements. Code then confirms that each requirement is
+quoted from the file and that each piece of evidence is a real BOM line. Without one,
 the agent lists the requirements and candidate BOM lines and leaves every status open.
 """
 
@@ -10,11 +10,10 @@ from __future__ import annotations
 import re
 from enum import StrEnum
 
-from pydantic import BaseModel
-
 from ..config import prompt
-from ..llm import Claude, bom_data, document_data
+from ..llm import LLM, bom_data, document_data
 from ..models import Bom, Document, RequirementResult, RequirementsReport
+from ..schema import BaseModel
 
 
 class Compliance(StrEnum):
@@ -44,12 +43,12 @@ def _squash(text: str) -> str:
     return re.sub(r"[\s|]+", " ", text).strip().lower()
 
 
-def run(boms: list[Bom], document: Document, context: str, term: str, claude: Claude | None = None) -> RequirementsReport:
-    return _with_claude(boms, document, context, term, claude) if claude else _worksheet(boms, document)
+def run(boms: list[Bom], document: Document, context: str, term: str, llm: LLM | None = None) -> RequirementsReport:
+    return _with_llm(boms, document, context, term, llm) if llm else _worksheet(boms, document)
 
 
-def _with_claude(boms, document, context, term, claude) -> RequirementsReport:
-    answer = claude.ask(f"{term} BOM Validator", prompt("rfq_bom_validator", term=term), {
+def _with_llm(boms, document, context, term, llm) -> RequirementsReport:
+    answer = llm.ask(f"{term} BOM Validator", prompt("rfq_bom_validator", term=term), {
         "solution_context": context, "requirements_file": document_data(document), "boms": [bom_data(b) for b in boms],
     }, Assessment)
     items, body = {i.id: i for b in boms for i in b.items}, _squash(document.text)
@@ -89,7 +88,7 @@ def _words(text: str) -> set[str]:
 def _worksheet(boms: list[Bom], document: Document) -> RequirementsReport:
     items = [(i, _words(i.description)) for b in boms for i in b.items]
     report = RequirementsReport(document.filename, [], [
-        "Claude was off, so no requirement was judged. This is a worksheet: the BOM lines share words with the "
+        "No language model was used, so no requirement was judged. This is a worksheet: the BOM lines share words with the "
         "requirement and are not evidence of compliance."
     ])
     for where, text in document.sections:

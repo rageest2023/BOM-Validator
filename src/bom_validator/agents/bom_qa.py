@@ -1,6 +1,6 @@
 """BOM QA: checks the visualization against the source BOM before anyone sees it.
 
-Code checks the facts. Claude, when enabled, also reviews the wording. Code always makes
+Code checks the facts. A language model, when enabled, also reviews the wording. Code always makes
 the decision from the findings, so a critical finding can never be waved through.
 """
 
@@ -9,11 +9,10 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from pydantic import BaseModel
-
 from ..config import prompt
-from ..llm import Claude, bom_data, document_data
+from ..llm import LLM, bom_data, document_data
 from ..models import DEVICES, CustomerSafeInput, Finding, QaResult
+from ..schema import BaseModel
 from . import bom_visualizer as viz
 
 MAX_ROUNDS = 3
@@ -110,14 +109,14 @@ def decide(findings: list[Finding]) -> str:
     return "PASS_WITH_WARNINGS" if findings else "PASS"
 
 
-def run(source: CustomerSafeInput, html: str, round_: int, claude: Claude | None = None) -> QaResult:
+def run(source: CustomerSafeInput, html: str, round_: int, llm: LLM | None = None) -> QaResult:
     try:
         findings = check_facts(source, html)
     except (ValueError, KeyError, TypeError) as exc:
         return QaResult(round_, "REJECTED", [Finding(severity="critical", location="page",
                         problem=f"The page data could not be read ({type(exc).__name__}).", remediation="Rebuild the page.")])
-    if claude:
-        review = claude.ask("BOM QA", prompt("bom_qa"), {
+    if llm:
+        review = llm.ask("BOM QA", prompt("bom_qa"), {
             "round": f"Round {round_} of {MAX_ROUNDS}",
             "solution_context": source.context,
             "boms": [bom_data(b) for b in source.boms],

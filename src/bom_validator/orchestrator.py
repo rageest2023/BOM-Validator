@@ -20,7 +20,7 @@ from .agents import (
 )
 from .classify import classify
 from .config import Settings
-from .llm import AgentError, Claude
+from .llm import LLM, AgentError
 from .markings import find_in_file
 from .models import (
     Bom,
@@ -56,7 +56,7 @@ class Request:
     visualize: bool = False
     present: bool = False
     supporting: list[Upload] = field(default_factory=list)
-    allow_marked: bool = False  # the user confirmed that marked files may be sent to Claude
+    allow_marked: bool = False  # the user confirmed that marked files may be sent to the language model
 
 
 @dataclass
@@ -75,14 +75,14 @@ class Result:
     presentation_note: str = ""
     notes: list[str] = field(default_factory=list)
     markings: list[str] = field(default_factory=list)
-    used_claude: bool = False
+    llm_name: str = ""  # empty: only the fixed rules ran
 
 
 class NoReadableBom(Exception):
     pass
 
 
-def run(request: Request, settings: Settings, folder: Path, claude: Claude | None = None,
+def run(request: Request, settings: Settings, folder: Path, llm: LLM | None = None,
         progress: Callable[[str], None] = lambda _: None) -> Result:
     if not request.boms or len(request.boms) > MAX_BOMS:
         raise ValueError(f"Provide 1 to {MAX_BOMS} BOM files.")
@@ -93,8 +93,8 @@ def run(request: Request, settings: Settings, folder: Path, claude: Claude | Non
     internal.mkdir(parents=True, exist_ok=True)
 
     progress("Reading the files")
-    claude = _apply_markings(request, result, claude)
-    result.used_claude = claude is not None
+    llm = _apply_markings(request, result, llm)
+    result.llm_name = llm.name if llm else ""
     for index, upload in enumerate(request.boms, 1):
         try:
             result.boms.append(read_bom(upload.path, index, upload.filename))
@@ -113,9 +113,9 @@ def run(request: Request, settings: Settings, folder: Path, claude: Claude | Non
     progress("Classifying BOM lines")
     for bom in result.boms:
         classify(bom, settings.quantity_basis)
-        if claude:
+        if llm:
             try:
-                line_reviewer.run(claude, bom, settings.quantity_basis)
+                line_reviewer.run(llm, bom, settings.quantity_basis)
             except AgentError as exc:
                 bom.notes.append(f"Only the fixed rules classified this BOM. {exc}.")
 
@@ -125,10 +125,10 @@ def run(request: Request, settings: Settings, folder: Path, claude: Claude | Non
     with ThreadPoolExecutor(max_workers=4) as pool:
         validation = pool.submit(lambda: {b.index: checks.validate(b, request.context) for b in result.boms})
         supply = pool.submit(supply_chain_risk_advisor.run, result.boms, request.region, request.context,
-                             settings.sources_dir, claude)
+                             settings.sources_dir, llm)
         compared = pool.submit(rfq_bom_validator.run, result.boms, requirements, request.context,
-                               settings.requirements_term, claude) if requirements else None
-        visual = pool.submit(_visual_pipeline, safe, request.present, customer, settings, claude, progress) if request.visualize else None
+                               settings.requirements_term, llm) if requirements else None
+        visual = pool.submit(_visual_pipeline, safe, request.present, customer, settings, llm, progress) if request.visualize else None
         result.checks = validation.result()
         result.supply = supply.result()
         if compared:
@@ -153,23 +153,23 @@ def run(request: Request, settings: Settings, folder: Path, claude: Claude | Non
     (internal / "run.json").write_text(json.dumps({
         "finished": datetime.now(UTC).isoformat(timespec="seconds"),
         "files": [u.filename for u in request.boms], "region": request.region,
-        "model": settings.model if claude else None, "tokens": dict(claude.usage) if claude else {},
+        "model": result.llm_name or None, "tokens": dict(llm.usage) if llm else {},
         "qa": [q.decision for q in result.qa],
     }, indent=2), "utf-8")
     progress("Done")
     return result
 
 
-def _apply_markings(request: Request, result: Result, claude: Claude | None) -> Claude | None:
+def _apply_markings(request: Request, result: Result, llm: LLM | None) -> LLM | None:
     uploads = [*request.boms, *request.supporting, *([request.requirements] if request.compare and request.requirements else [])]
     for upload in uploads:
         if marking := find_in_file(upload.path, upload.filename):
             result.markings.append(f"{upload.filename}: {marking}")
-    if result.markings and claude and not request.allow_marked:
-        result.notes.append("Claude was not used, because a file has a restrictive marking and sending it was not approved. "
+    if result.markings and llm and not request.allow_marked:
+        result.notes.append("No language model was used, because a file has a restrictive marking and sending it was not approved. "
                             "The results below come from the fixed rules.")
         return None
-    return claude
+    return llm
 
 
 def _read_requirements(request: Request, result: Result, term: str) -> Document | None:
@@ -185,18 +185,18 @@ def _read_requirements(request: Request, result: Result, term: str) -> Document 
         return None
 
 
-def _visual_pipeline(safe: CustomerSafeInput, present: bool, folder: Path, settings: Settings, claude: Claude | None,
+def _visual_pipeline(safe: CustomerSafeInput, present: bool, folder: Path, settings: Settings, llm: LLM | None,
                      progress: Callable[[str], None]) -> tuple[list[QaResult], Path, Path | None, Path | None, str]:
     folder.mkdir(parents=True, exist_ok=True)
     reviews: list[QaResult] = []
-    html = bom_visualizer.run(safe, claude)
+    html = bom_visualizer.run(safe, llm)
     for round_ in range(1, bom_qa.MAX_ROUNDS + 1):
         progress(f"BOM QA round {round_} of {bom_qa.MAX_ROUNDS}")
-        qa = bom_qa.run(safe, html, round_, claude)
+        qa = bom_qa.run(safe, html, round_, llm)
         reviews.append(qa)
         if qa.approved or qa.decision == "REJECTED" or round_ == bom_qa.MAX_ROUNDS:
             break
-        html = bom_visualizer.run(safe, claude, html, qa.findings)
+        html = bom_visualizer.run(safe, llm, html, qa.findings)
     qa = reviews[-1]
     if not qa.approved:
         # A draft must not sit in the customer folder.
@@ -208,5 +208,5 @@ def _visual_pipeline(safe: CustomerSafeInput, present: bool, folder: Path, setti
     if not present:
         return reviews, path, None, None, ""
     progress("Building the presentation")
-    pptx, pdf, notes = html_to_pptx_converter.run(html, safe, folder, settings.pptx_template, claude)
+    pptx, pdf, notes = html_to_pptx_converter.run(html, safe, folder, settings.pptx_template, llm)
     return reviews, path, pptx, pdf, " ".join(notes)

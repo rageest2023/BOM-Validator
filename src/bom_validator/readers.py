@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import csv
+import importlib
 import io
 import re
 from pathlib import Path
+from types import ModuleType
 
 import docx
 import openpyxl
-import pdfplumber
-import pypdf
 
 from .models import Bom, Document, LineItem
 
@@ -85,10 +85,19 @@ def _rows(path: Path) -> list[tuple[str, list[list[str]]]]:
     raise UnreadableFile(f"{path.name} is not an Excel, CSV or PDF file")
 
 
+def _pdf_library(name: str, path: Path) -> ModuleType:
+    try:
+        return importlib.import_module(name)
+    except ImportError as exc:
+        raise UnreadableFile(f"{path.name} is a PDF, and the Python package {name} is not installed here. "
+                             "Copy its table to an Excel or CSV file") from exc
+
+
 def _pdf_rows(path: Path) -> list[list[str]]:
     """Rebuild the line-item table of a PDF quote from the position of each word."""
     out: list[list[str]] = []
     columns: list[tuple[float, float, str]] = []  # left edge, right edge, heading
+    pdfplumber = _pdf_library("pdfplumber", path)
     with pdfplumber.open(path) as pdf:
         for page in pdf.pages:
             lines: list[list[dict]] = []
@@ -343,7 +352,7 @@ def read_document(path: str | Path, filename: str | None = None) -> Document:
     sections: list[tuple[str, str]] = []
     try:
         if suffix == ".pdf":
-            reader = pypdf.PdfReader(path)
+            reader = _pdf_library("pypdf", path).PdfReader(path)
             if reader.is_encrypted and not reader.decrypt(""):
                 raise UnreadableFile(f"{filename} is password-protected")
             sections = [(f"page {n}", p.extract_text() or "") for n, p in enumerate(reader.pages, 1)]
